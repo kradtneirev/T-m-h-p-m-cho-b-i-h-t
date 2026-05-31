@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Cài đặt – Tìm Hợp Âm Nhanh</title>
+  <style>
+    /* (Giữ nguyên toàn bộ phần CSS style ở đây) */
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: sans-serif; background: #1a1a2e; color: #eee; display: flex; justify-content: center; padding: 48px 16px; }
+    .card { background: #16213e; border-radius: 12px; padding: 32px; width: 100%; max-width: 500px; box-shadow: 0 8px 32px #0008; }
+    h1 { font-size: 1.2rem; margin-bottom: 20px; color: #fff; }
+
+    .flow { background: #0f1f3d; border-radius: 10px; padding: 18px 20px; margin-bottom: 24px; font-size: 0.82rem; line-height: 1.8; }
+    .flow-title { font-size: 0.78rem; color: #888; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 10px; }
+    .step { display: flex; align-items: baseline; gap: 8px; }
+    .step-num { color: #888; min-width: 16px; }
+    .tag { display: inline-block; padding: 1px 7px; border-radius: 4px; font-size: 0.75rem; font-weight: 700; margin-left: 4px; vertical-align: middle; }
+    .tag-regex  { background: #1b2e4b; color: #7eb8f7; }
+    .tag-ai     { background: #1b3329; color: #5dbb8a; }
+    .tag-free   { background: #2e2218; color: #d4a44c; }
+    .arrow { color: #444; margin: 0 2px; }
+    .yes  { color: #5dbb8a; font-weight: 700; }
+    .no   { color: #e07070; font-weight: 700; }
+
+    label { display: block; font-size: 0.85rem; color: #ccc; margin-bottom: 6px; }
+    input { width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid #334; background: #0f3460; color: #fff; font-size: 0.95rem; outline: none; }
+    input:focus { border-color: #e94560; }
+    .row { display: flex; gap: 10px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
+    button { padding: 10px 22px; border-radius: 8px; border: none; background: #e94560; color: #fff; font-size: 0.9rem; cursor: pointer; font-weight: 600; }
+    button:hover { background: #c73652; }
+    .btn-clear { background: #2a2a3e; }
+    .btn-clear:hover { background: #3a3a50; }
+    .status { font-size: 0.85rem; color: #5dbb8a; display: none; }
+    .status.error { color: #e94560; }
+    .hint { margin-top: 14px; font-size: 0.8rem; color: #666; }
+    .hint a { color: #7eb8f7; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🎸 Tìm Hợp Âm Nhanh – Cài đặt</h1>
+
+    <div class="flow">
+      <div class="flow-title">Luồng xử lý khi bấm extension</div>
+      <div class="step"><span class="step-num">1.</span> Chạy <span class="tag tag-regex">Regex</span> phân tích title <span class="tag tag-free">miễn phí</span></div>
+      <div class="step"><span class="step-num">  </span> Nhận ra kiểu có dấu <code>-</code> hoặc từ khóa "hát/cover..."</div>
+      <div class="step" style="margin-top:6px"><span class="step-num">2.</span> Regex tự tin? <span class="yes">YES</span> <span class="arrow">→</span> Dùng luôn, <strong>không gọi AI</strong></div>
+      <div class="step"><span class="step-num">  </span> Title lạ, không nhận ra? <span class="no">NO</span> <span class="arrow">→</span> Gọi <span class="tag tag-ai">Gemini AI</span> (rất thông minh)</div>
+      <div class="step" style="margin-top:6px"><span class="step-num">3.</span> AI thất bại hoặc không có key <span class="arrow">→</span> Dùng kết quả regex thay thế</div>
+    </div>
+
+    <label for="apiKey">Google Gemini API Key <span style="color:#666;font-size:.8em">(chỉ dùng khi regex không nhận ra title)</span></label>
+    <input type="password" id="apiKey" placeholder="AIzaSy..." autocomplete="off">
+
+    <div class="row">
+      <button id="save">Lưu key</button>
+      <button id="clear" class="btn-clear">Xoá key</button>
+      <span class="status" id="status"></span>
+    </div>
+
+    <div id="modeDisplay" style="margin-top:14px; font-size:.82rem; color:#888;"></div>
+<!-- CHÈN THÊM KHỐI NÀY VÀO GẦN CUỐI -->
+    <hr style="border: 1px solid #334; margin: 24px 0;">
+    <h1>🛠️ Thêm Ngoại Lệ Bằng Tay (Local)</h1>
+    <p class="hint" style="margin-top:0; margin-bottom:14px;">Nếu có bài hát nhận diện sai, hãy ép kết quả chuẩn tại đây.</p>
+    
+    <label>Từ khóa nhận diện trên YouTube (cách nhau bằng dấu phẩy)</label>
+    <input type="text" id="exKeywords" placeholder="VD: ngày chưa giông bão, always remember, mashup">
+    
+    <label style="margin-top:10px;">Tên bài hát chuẩn (sẽ tìm trên Hợp Âm Chuẩn)</label>
+    <input type="text" id="exTitle" placeholder="VD: Mashup Ngày chưa giông bão x Always remember...">
+    
+    <label style="margin-top:10px;">Tên ca sĩ chuẩn</label>
+    <input type="text" id="exArtist" placeholder="VD: Hòa Minzy (hoặc để trống)">
+    
+    <div class="row">
+      <button id="addException">➕ Thêm ngoại lệ</button>
+    </div>
+
+    <!-- Nơi hiển thị danh sách các bài đã thêm -->
+    <div id="exceptionList" style="margin-top: 20px; font-size: 0.85rem;"></div>
+    <p class="hint">
+      Lấy API key miễn phí tại <a href="https://aistudio.google.com/app/apikey" target="_blank">Google AI Studio</a>.
+    </p>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

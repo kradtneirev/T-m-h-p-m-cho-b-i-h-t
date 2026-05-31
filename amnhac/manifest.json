@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Tìm Hợp Âm Nhanh Siêu Cấp",
+  "version": "5.3",
+  "description": "Dùng AI tự động nhận diện tên bài hát và mở Hợp Âm Chuẩn tại màn hình 1",
+  "permissions": ["tabs", "scripting", "activeTab", "system.display", "storage", "declarativeNetRequest"],
+  "host_permissions": [
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "options_page": "options.html",
+  "action": {
+    "default_title": "Tìm trên Hợp Âm Chuẩn"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.hopamchuan.com/*"],
+      "js": ["content.js"]
+    }
+  ]
+}
