@@ -42,23 +42,35 @@
 
     <div class="flow">
       <div class="flow-title">Luồng xử lý khi bấm extension</div>
-      <div class="step"><span class="step-num">1.</span> Chạy <span class="tag tag-regex">Regex</span> phân tích title <span class="tag tag-free">miễn phí</span></div>
-      <div class="step"><span class="step-num">  </span> Nhận ra kiểu có dấu <code>-</code> hoặc từ khóa "hát/cover..."</div>
-      <div class="step" style="margin-top:6px"><span class="step-num">2.</span> Regex tự tin? <span class="yes">YES</span> <span class="arrow">→</span> Dùng luôn, <strong>không gọi AI</strong></div>
-      <div class="step"><span class="step-num">  </span> Title lạ, không nhận ra? <span class="no">NO</span> <span class="arrow">→</span> Gọi <span class="tag tag-ai">Gemini AI</span> (rất thông minh)</div>
-      <div class="step" style="margin-top:6px"><span class="step-num">3.</span> AI thất bại hoặc không có key <span class="arrow">→</span> Dùng kết quả regex thay thế</div>
+      <div class="step"><span class="step-num">1.</span> Trúng <strong>ngoại lệ</strong> bạn tự thêm? <span class="yes">YES</span> <span class="arrow">→</span> Dùng luôn</div>
+      <div class="step" style="margin-top:6px"><span class="step-num">2.</span> Có key? <span class="arrow">→</span> Gọi <span class="tag tag-ai">Gemini AI</span> tách tên bài + ca sĩ</div>
+      <div class="step" style="margin-top:6px"><span class="step-num">3.</span> Không có key hoặc AI lỗi <span class="arrow">→</span> Dùng <span class="tag tag-regex">Regex</span> <span class="tag tag-free">miễn phí</span></div>
+      <div class="step" style="margin-top:6px"><span class="step-num">4.</span> Tìm lần lượt: Hợp Âm Chuẩn <span class="arrow">→</span> Hợp Âm Việt <span class="arrow">→</span> Ultimate Guitar</div>
+      <div class="step"><span class="step-num">  </span> Trang trước không có bài khớp thì tự chuyển sang trang sau</div>
     </div>
 
-    <label for="apiKey">Google Gemini API Key <span style="color:#666;font-size:.8em">(chỉ dùng khi regex không nhận ra title)</span></label>
+    <label for="apiKey">Google Gemini API Key</label>
     <input type="password" id="apiKey" placeholder="AIzaSy..." autocomplete="off">
 
+    <label for="model" style="margin-top:10px;">Model Gemini <span style="color:#666;font-size:.8em">(để trống = tự chọn model còn hoạt động)</span></label>
+    <input type="text" id="model" list="modelList" placeholder="gemini-3.5-flash-lite" autocomplete="off">
+    <datalist id="modelList">
+      <option value="gemini-3.5-flash-lite">
+      <option value="gemini-3.6-flash">
+      <option value="gemini-3.8-flash">
+      <option value="gemini-3.1-flash-lite">
+    </datalist>
+
     <div class="row">
-      <button id="save">Lưu key</button>
+      <button id="save">Lưu</button>
+      <button id="test" class="btn-clear">Kiểm tra AI</button>
       <button id="clear" class="btn-clear">Xoá key</button>
       <span class="status" id="status"></span>
     </div>
 
     <div id="modeDisplay" style="margin-top:14px; font-size:.82rem; color:#888;"></div>
+    <div id="testResult" style="margin-top:10px; font-size:.82rem; line-height:1.5; white-space:pre-wrap;"></div>
+    <div id="lastError" style="margin-top:10px; font-size:.82rem; color:#e07070; line-height:1.5; white-space:pre-wrap;"></div>
 <!-- CHÈN THÊM KHỐI NÀY VÀO GẦN CUỐI -->
     <hr style="border: 1px solid #334; margin: 24px 0;">
     <h1>🛠️ Thêm Ngoại Lệ Bằng Tay (Local)</h1>

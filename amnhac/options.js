@@ -1,6 +1,9 @@
-const keyInput  = document.getElementById("apiKey");
-const statusEl  = document.getElementById("status");
-const modeEl    = document.getElementById("modeDisplay");
+const keyInput   = document.getElementById("apiKey");
+const modelInput = document.getElementById("model");
+const statusEl   = document.getElementById("status");
+const modeEl     = document.getElementById("modeDisplay");
+const testEl     = document.getElementById("testResult");
+const lastErrEl  = document.getElementById("lastError");
 
 function showStatus(msg, isError = false) {
   statusEl.textContent = msg;
@@ -10,32 +13,71 @@ function showStatus(msg, isError = false) {
 }
 
 function updateMode(hasKey) {
-  modeEl.innerHTML = hasKey
-    ? '✅ AI bật — sẽ hỗ trợ phân tích khi regex bó tay'
-    : '⚠️ Chưa có key — chỉ dùng Regex (vẫn hoạt động tốt với phần lớn title)';
+  modeEl.textContent = hasKey
+    ? "✅ AI bật — dùng Gemini để tách tên bài, lỗi thì tự chuyển sang Regex"
+    : "⚠️ Chưa có key — chỉ dùng Regex (vẫn hoạt động tốt với phần lớn title)";
 }
 
-chrome.storage.local.get("geminiKey", ({ geminiKey }) => {
+function renderLastError(lastAiError) {
+  if (!lastAiError) { lastErrEl.textContent = ""; return; }
+  const when = new Date(lastAiError.at).toLocaleString("vi-VN");
+  lastErrEl.textContent = `Lỗi AI gần nhất (${when}):\n${lastAiError.message}`;
+}
+
+chrome.storage.local.get(["geminiKey", "geminiModel", "lastAiError"], ({ geminiKey, geminiModel, lastAiError }) => {
   if (geminiKey) keyInput.value = geminiKey;
+  if (geminiModel) modelInput.value = geminiModel;
   updateMode(!!geminiKey);
+  renderLastError(lastAiError);
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.lastAiError) renderLastError(changes.lastAiError.newValue);
 });
 
 document.getElementById("save").addEventListener("click", () => {
   const val = keyInput.value.trim();
+  const model = modelInput.value.trim();
   if (!val) { showStatus("Vui lòng nhập API key!", true); return; }
-  if (!val.startsWith("AIza")) { showStatus("Key không hợp lệ (Gemini key thường bắt đầu bằng AIza)", true); return; }
-  
-  chrome.storage.local.set({ geminiKey: val }, () => { 
-    showStatus("✓ Đã lưu!"); 
-    updateMode(true); 
-  });
+
+  const data = { geminiKey: val };
+  const done = () => {
+    showStatus(val.startsWith("AIza") ? "✓ Đã lưu!" : "✓ Đã lưu (key lạ, hãy bấm Kiểm tra AI)");
+    updateMode(true);
+  };
+  if (model) {
+    chrome.storage.local.set({ ...data, geminiModel: model }, done);
+  } else {
+    chrome.storage.local.set(data, () => chrome.storage.local.remove("geminiModel", done));
+  }
+});
+
+document.getElementById("test").addEventListener("click", async () => {
+  const apiKey = keyInput.value.trim();
+  if (!apiKey) { showStatus("Vui lòng nhập API key!", true); return; }
+  testEl.style.color = "#ccc";
+  testEl.textContent = "⏳ Đang gọi Gemini...";
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "testGemini", apiKey, model: modelInput.value.trim() });
+    if (res?.ok) {
+      testEl.style.color = "#5dbb8a";
+      testEl.textContent = `✅ AI hoạt động (model ${res.result.model}).\nThử: "${res.result.title}" – ${res.result.artist || "không rõ ca sĩ"}`;
+    } else {
+      testEl.style.color = "#e07070";
+      testEl.textContent = `❌ AI lỗi: ${res?.error || "không rõ nguyên nhân"}`;
+    }
+  } catch (e) {
+    testEl.style.color = "#e07070";
+    testEl.textContent = `❌ Không gửi được yêu cầu tới extension: ${e.message}`;
+  }
 });
 
 document.getElementById("clear").addEventListener("click", () => {
-  chrome.storage.local.remove("geminiKey", () => { 
-    keyInput.value = ""; 
-    showStatus("Đã xoá key"); 
-    updateMode(false); 
+  chrome.storage.local.remove(["geminiKey", "lastAiError"], () => {
+    keyInput.value = "";
+    testEl.textContent = "";
+    showStatus("Đã xoá key");
+    updateMode(false);
   });
 });
 // ==========================================
