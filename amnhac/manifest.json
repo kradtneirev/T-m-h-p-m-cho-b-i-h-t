@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tìm Hợp Âm Nhanh Siêu Cấp",
-  "version": "5.8",
+  "version": "5.9",
   "description": "Dùng AI nhận diện tên bài hát và mở hợp âm (Hợp Âm Chuẩn, Hợp Âm Việt, Ultimate Guitar) tại màn hình 1",
   "permissions": ["tabs", "scripting", "activeTab", "system.display", "storage", "declarativeNetRequest"],
   "host_permissions": [

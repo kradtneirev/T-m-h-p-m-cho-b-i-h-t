@@ -406,5 +406,62 @@ function runContent({ href, links, pending }) {
         assert.strictEqual(r.replaced, "https://hopamchuan.com/song/4525/heaven/");
     });
 
+    console.log("Spotify");
+    // Giả lập trang để chạy getVideoInfo (hàm được chép vào tab Spotify/YouTube)
+    function runInfo({ host, title = "", mediaSession = null, bar = null, sidebar = null }) {
+        const el = t => t == null ? null : { textContent: t };
+        const barEl = bar && { querySelector: sel => sel.includes("info-title") || sel.includes("context-item-link") ? el(bar.song) : el(bar.artist) };
+        const document = {
+            title,
+            querySelector: sel => {
+                if (/now-playing-widget|now-playing-bar|footer/.test(sel)) return barEl;
+                // data-testid này cũng có ở danh sách bên cạnh → nếu tìm cả trang sẽ lấy nhầm
+                if (sel.includes("context-item-info-title")) return el(sidebar);
+                return null;
+            }
+        };
+        const ctx = { window: { location: { hostname: host } }, document, navigator: { mediaSession: mediaSession ? { metadata: mediaSession } : {} } };
+        vm.createContext(ctx);
+        vm.runInContext(read("background.js").match(/function getVideoInfo\(\) \{[\s\S]*?\r?\n\}\r?\n/)[0] + "\nresult = getVideoInfo();", ctx);
+        return JSON.parse(JSON.stringify(ctx.result));
+    }
+    await test("Spotify: đọc bài đang phát từ Media Session", () => {
+        const r = runInfo({ host: "open.spotify.com", title: "Heaven • Bryan Adams", mediaSession: { title: "Heaven", artist: "Bryan Adams" }, sidebar: "Chẳng Giống Giáng Sinh" });
+        assert.deepStrictEqual(r, { title: "Heaven - Bryan Adams", channel: "", song: "Heaven", artist: "Bryan Adams", source: "spotify" });
+    });
+    await test("Spotify: không lấy nhầm bài ở danh sách bên cạnh (lỗi Chẳng Giống Giáng Sinh)", () => {
+        const r = runInfo({ host: "open.spotify.com", bar: { song: "Forever Young", artist: "Alphaville" }, sidebar: "Chẳng Giống Giáng Sinh" });
+        assert.strictEqual(r.song, "Forever Young"); assert.strictEqual(r.artist, "Alphaville");
+    });
+    await test("Spotify: dự phòng bằng tiêu đề tab 'Bài • Ca sĩ'", () => {
+        const r = runInfo({ host: "open.spotify.com", title: "Sign of the Times • Harry Styles", sidebar: "Chẳng Giống Giáng Sinh" });
+        assert.strictEqual(r.song, "Sign of the Times"); assert.strictEqual(r.artist, "Harry Styles");
+    });
+    await test("Spotify: nhiều ca sĩ thì lấy người đầu để tìm", () => {
+        const r = runInfo({ host: "open.spotify.com", mediaSession: { title: "Forever Young", artist: "David Guetta, Alphaville, Ava Max" } });
+        assert.strictEqual(r.artist, "David Guetta"); assert.strictEqual(r.title, "Forever Young - David Guetta");
+    });
+    await test("YouTube vẫn lấy tiêu đề video như cũ", () => {
+        const r = runInfo({ host: "www.youtube.com", title: "(3) Bryan Adams - Heaven (Official Music Video) - YouTube" });
+        assert.strictEqual(r.title, "Bryan Adams - Heaven (Official Music Video)"); assert.strictEqual(r.source, "youtube");
+    });
+    await test("Spotify: mở thẳng bài đang phát, không cần chờ AI", async () => {
+        const f = routeFetch({ hac: q => /heaven/i.test(q) ? `<div><a href="/song/4525/heaven/">Heaven</a> - <a href="/artist/1/bryan-adams">Bryan Adams</a></div>` : HAC_EMPTY,
+            geminiDelay: 3000, gemini: heavenAi });
+        const t0 = Date.now();
+        const { last } = await clickFlow(f, { title: "Heaven - Bryan Adams", channel: "", song: "Heaven", artist: "Bryan Adams", source: "spotify" }, { geminiKey: "k" });
+        assert.strictEqual(last, "https://hopamchuan.com/song/4525/heaven/");
+        assert(Date.now() - t0 < 1500, "Hợp Âm Chuẩn có bài thì không đợi AI");
+    });
+    await test("Spotify: đổi bài thì tìm bài mới, không dùng lại kết quả cũ", async () => {
+        const session = {};
+        const hac = q => /heaven/i.test(q) ? `<div><a href="/song/4525/heaven/">Heaven</a> - <a href="/artist/1/bryan-adams">Bryan Adams</a></div>`
+            : /sign/i.test(q) ? HAC_HTML : HAC_EMPTY;
+        const a = await clickFlow(routeFetch({ hac }), { title: "Heaven - Bryan Adams", song: "Heaven", artist: "Bryan Adams", source: "spotify" }, {}, session);
+        const b = await clickFlow(routeFetch({ hac }), { title: "Sign of the Times - Harry Styles", song: "Sign of the Times", artist: "Harry Styles", source: "spotify" }, {}, session);
+        assert.strictEqual(a.last, "https://hopamchuan.com/song/4525/heaven/");
+        assert.strictEqual(b.last, "https://hopamchuan.com/song/10220/sign-of-the-times/?s=1");
+    });
+
     console.log(process.exitCode ? "\nCÓ TEST LỖI" : `\nTất cả ${passed} test đều qua`);
 })();
