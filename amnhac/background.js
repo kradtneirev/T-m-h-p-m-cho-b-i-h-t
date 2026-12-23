@@ -1,43 +1,56 @@
 // Danh sách trang hợp âm + hàm chấm điểm dùng chung
 importScripts("sites.js", "search.js");
 
-// ── Lấy title thô + tên kênh từ tab (chạy trong trang YouTube/Spotify) ──
+// ── Lấy thông tin bài đang phát từ tab (chạy trong trang YouTube/Spotify) ──
+// Trả về { title, channel, song, artist, source }. Với Spotify, song/artist là tên bài + ca sĩ
+// chính xác của bài ĐANG PHÁT nên dùng thẳng, không cần đoán từ tiêu đề.
 function getVideoInfo() {
     // Hàm này được chrome.scripting chép vào trang, nên hàm phụ phải nằm bên trong
-    function getRawTitle() {
-        if (window.location.hostname.includes("youtube.com")) {
-            return document.title
-                .replace(/^\(\d+\)\s+/, "")
-                .replace(/\s*-\s*youtube$/i, "");
-        } else if (window.location.hostname.includes("spotify.com")) {
-            // Lấy chính xác tên bài hát và ca sĩ đang phát trên thanh Player của Spotify
-            const titleEl = document.querySelector('[data-testid="context-item-info-title"]');
-            const artistEl = document.querySelector('[data-testid="context-item-info-subtitles"]');
-            
-            if (titleEl) {
-                let text = titleEl.innerText;
-                if (artistEl) {
-                    text += " - " + artistEl.innerText; // Ghép lại thành chuẩn "Bài hát - Ca sĩ"
-                }
-                return text;
-            }
-            
-            // Dự phòng nếu không thấy thanh Player: Lấy từ tiêu đề web
-            let t = document.title;
-            t = t.replace(/\s*-\s*song(?:\s*and\s*lyrics)?\s*by\s*/i, " - ");
-            t = t.replace(/\s*\|\s*spotify$/i, "");
-            return t;
+    function text(el) { return el ? (el.textContent || "").replace(/\s+/g, " ").trim() : ""; }
+
+    function spotifyNowPlaying() {
+        // 1) Media Session: Spotify tự khai báo bài đang phát (đây cũng là thứ hiện trên phím media của máy)
+        const md = navigator.mediaSession && navigator.mediaSession.metadata;
+        if (md && md.title) return { song: md.title, artist: md.artist || "" };
+
+        // 2) Thanh "đang phát" ở dưới cùng. Không tìm cả trang, vì data-testid
+        //    "context-item-info-title" còn có ở danh sách/playlist bên cạnh → lấy nhầm bài khác
+        const bar = document.querySelector('[data-testid="now-playing-widget"]')
+            || document.querySelector('[data-testid="now-playing-bar"]')
+            || document.querySelector("footer");
+        if (bar) {
+            const t = text(bar.querySelector('[data-testid="context-item-info-title"], [data-testid="context-item-link"]'));
+            const a = text(bar.querySelector('[data-testid="context-item-info-subtitles"], [data-testid="context-item-info-artist"]'));
+            if (t) return { song: t, artist: a };
         }
-        return document.title;
+
+        // 3) Tiêu đề tab khi đang phát có dạng "Tên bài • Ca sĩ"
+        const m = document.title.match(/^(.+?)\s+•\s+(.+)$/);
+        if (m && !/^spotify/i.test(m[1].trim())) return { song: m[1].trim(), artist: m[2].trim() };
+        return null;
     }
 
-    const title = getRawTitle();
-    let channel = "";
-    if (window.location.hostname.includes("youtube.com")) {
-        const el = document.querySelector("ytd-watch-metadata #owner #channel-name a, #owner #channel-name a, #upload-info #channel-name a");
-        channel = el ? el.textContent.trim() : "";
+    const host = window.location.hostname;
+    if (host.includes("spotify.com")) {
+        const np = spotifyNowPlaying();
+        if (np) {
+            const firstArtist = np.artist.split(/\s*,\s*/)[0] || "";
+            return { title: firstArtist ? `${np.song} - ${firstArtist}` : np.song, channel: "", song: np.song, artist: firstArtist, source: "spotify" };
+        }
+        const t = document.title
+            .replace(/\s*-\s*song(?:\s*and\s*lyrics)?\s*by\s*/i, " - ")
+            .replace(/\s*\|\s*spotify$/i, "");
+        return { title: t, channel: "", source: "spotify" };
     }
-    return { title, channel };
+
+    let title = document.title;
+    let channel = "";
+    if (host.includes("youtube.com")) {
+        title = title.replace(/^\(\d+\)\s+/, "").replace(/\s*-\s*youtube$/i, "");
+        const el = document.querySelector("ytd-watch-metadata #owner #channel-name a, #owner #channel-name a, #upload-info #channel-name a");
+        channel = text(el);
+    }
+    return { title, channel, source: "youtube" };
 }
 
 // ── HÀM KIỂM TRA NGOẠI LỆ (LOCAL + HARDCODE) ──
@@ -442,6 +455,30 @@ function runSearch(guess, strictArtist = true) {
     return selectFor(guess, queries, fetchAllSites(queries), strictArtist);
 }
 
+// Hỏi AI (có nhớ theo tiêu đề). Lỗi thì báo trên icon và trả về null.
+async function getAiGuess(rawTitle, channel, apiKey, model, t0 = Date.now()) {
+    const cached = await getCachedAi(rawTitle);
+    if (cached) return cached;
+    try {
+        const ai = await extractByGemini(rawTitle, apiKey, model, channel);
+        console.log(`✅ BƯỚC 4: Gemini (${Date.now() - t0} ms):`, ai);
+        await clearAiError();
+        if (!ai.title) return null;
+        const guess = {
+            title: cleanSongField(ai.title) || ai.title,
+            artist: cleanSongField(ai.artist),
+            altTitles: (ai.altTitles || []).map(cleanSongField).filter(Boolean),
+            covers: (ai.covers || []).map(cleanSongField).filter(Boolean)
+        };
+        await setCachedAi(rawTitle, guess);
+        return guess;
+    } catch (e) {
+        console.warn("⚠️ BƯỚC 4 LỖI: Gemini thất bại:", e.message);
+        await reportAiError(e.message);
+        return null;
+    }
+}
+
 // ── LUỒNG CHẠY CHÍNH ──
 chrome.action.onClicked.addListener(async (tab) => {
     console.log("🔴 BƯỚC 1: Đã click vào tab:", tab.url);
@@ -458,7 +495,8 @@ chrome.action.onClicked.addListener(async (tab) => {
 
     try {
         const [results, stored] = await Promise.all([
-            chrome.scripting.executeScript({ target: { tabId: tab.id }, func: getVideoInfo }),
+            // world MAIN: đọc được navigator.mediaSession mà trang Spotify khai báo
+            chrome.scripting.executeScript({ target: { tabId: tab.id }, func: getVideoInfo, world: "MAIN" }),
             chrome.storage.local.get(["geminiKey", "geminiModel", "dynamicExceptions"])
         ]);
         const info = results?.[0]?.result;
@@ -482,43 +520,43 @@ chrome.action.onClicked.addListener(async (tab) => {
         } else {
             // Regex chạy tức thì; bắt đầu tìm luôn theo kết quả Regex trong lúc chờ AI.
             // AI ra cùng bài thì dùng luôn kết quả đó → tiết kiệm thời gian tải trang.
-            const r = extractByRegex(rawTitle);
-            const regexGuess = { title: cleanSongField(r.title), artist: cleanSongField(r.artist), altTitles: [] };
-            console.log("⚙️ Kết quả Regex:", regexGuess);
+            // Spotify đã cho sẵn tên bài + ca sĩ chính xác; YouTube thì đoán bằng Regex
+            const known = !!info.song;
+            let regexGuess;
+            if (known) {
+                regexGuess = { title: cleanSongField(info.song) || info.song, artist: cleanSongField(info.artist) || info.artist || "", altTitles: [] };
+                console.log("🎧 Bài đang phát trên Spotify:", regexGuess);
+            } else {
+                const r = extractByRegex(rawTitle);
+                regexGuess = { title: cleanSongField(r.title), artist: cleanSongField(r.artist), altTitles: [] };
+                console.log("⚙️ Kết quả Regex:", regexGuess);
+            }
             const regexQueries = buildSearchQueries(regexGuess.title, regexGuess.artist);
             const regexFetches = regexGuess.title ? fetchAllSites(regexQueries) : null; // bắt đầu tải ngay
 
-            let aiGuess = null;
-            if (geminiKey) {
-                aiGuess = await getCachedAi(rawTitle);
-                if (!aiGuess) {
-                    try {
-                        const ai = await extractByGemini(rawTitle, geminiKey, geminiModel, channel);
-                        console.log(`✅ BƯỚC 4: Gemini (${Date.now() - t0} ms):`, ai);
-                        if (ai.title) {
-                            aiGuess = {
-                                title: cleanSongField(ai.title) || ai.title,
-                                artist: cleanSongField(ai.artist),
-                                altTitles: (ai.altTitles || []).map(cleanSongField).filter(Boolean),
-                                covers: (ai.covers || []).map(cleanSongField).filter(Boolean)
-                            };
-                            await setCachedAi(rawTitle, aiGuess);
-                        }
-                        await clearAiError();
-                    } catch (e) {
-                        console.warn("⚠️ BƯỚC 4 LỖI: Gemini thất bại:", e.message);
-                        await reportAiError(e.message);
+            // AI chạy song song với việc tải trang
+            const aiPromise = geminiKey ? getAiGuess(rawTitle, channel, geminiKey, geminiModel, t0) : Promise.resolve(null);
+
+            if (known && regexFetches) {
+                // Spotify: chọn ngay theo tên bài + ca sĩ, không chờ AI.
+                // Chỉ khi Hợp Âm Chuẩn không có bản đúng ca sĩ mới chờ AI để xét thêm các bản cover.
+                search = await selectFor(regexGuess, regexQueries, regexFetches, true);
+                if (search.found.siteIndex !== 0 && geminiKey) {
+                    const aiGuess = await aiPromise;
+                    if (aiGuess?.covers?.length && removeAccents(aiGuess.title) === removeAccents(regexGuess.title)) {
+                        search = await selectFor({ ...regexGuess, covers: aiGuess.covers }, regexQueries, regexFetches, true);
                     }
                 }
-            }
-
-            if (aiGuess && !sameSong(aiGuess, regexGuess)) {
-                search = await runSearch(aiGuess);
-            } else if (regexFetches && aiGuess) {
-                // AI ra cùng bài: dùng lại các trang đã tải, chọn theo ca sĩ AI xác nhận + danh sách cover
-                search = await selectFor(aiGuess, regexQueries, regexFetches, true);
-            } else if (regexFetches) {
-                search = await selectFor(regexGuess, regexQueries, regexFetches, false);
+            } else {
+                const aiGuess = await aiPromise;
+                if (aiGuess && !sameSong(aiGuess, regexGuess)) {
+                    search = await runSearch(aiGuess);
+                } else if (regexFetches && aiGuess) {
+                    // AI ra cùng bài: dùng lại các trang đã tải, chọn theo ca sĩ AI xác nhận + danh sách cover
+                    search = await selectFor(aiGuess, regexQueries, regexFetches, true);
+                } else if (regexFetches) {
+                    search = await selectFor(regexGuess, regexQueries, regexFetches, false);
+                }
             }
         }
 
