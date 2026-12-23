@@ -68,7 +68,7 @@ function checkExceptions(rawTitle, dynamicExceptions) {
 // Giờ thử lần lượt các model còn chạy; người dùng có thể đặt model riêng trong Tùy chọn.
 const DEFAULT_GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite"];
 const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
-const GEMINI_TIMEOUT_MS = 15000;
+const GEMINI_TIMEOUT_MS = 8000;
 
 class GeminiError extends Error {
     constructor(message, { status = 0, fatal = false } = {}) {
@@ -355,7 +355,13 @@ function extractByRegex(rawTitle) {
     return finalize(words.join(" "), null, false);
 }
 
-// ── Mở trang hợp âm trên màn hình 1 ──
+// ── Mở trang trên màn hình 1, trả về id của tab ──
+function isOurTab(url) {
+    if (!url) return false;
+    if (url.startsWith(chrome.runtime.getURL("loading.html"))) return true;
+    try { return findSiteByHost(new URL(url).hostname) >= 0; } catch (_) { return false; }
+}
+
 async function openOnScreen1(url) {
     const displays = await chrome.system.display.getInfo();
     displays.sort((a, b) => a.bounds.left - b.bounds.left);
@@ -369,24 +375,64 @@ async function openOnScreen1(url) {
     );
 
     if (screen1Windows.length === 0) {
-        await chrome.windows.create({
+        const win = await chrome.windows.create({
             url, left: screen1.left + 50, top: screen1.top + 50,
             width: screen1.width - 100, height: screen1.height - 100, focused: true
         });
-        return;
+        return win?.tabs?.[0]?.id;
     }
 
     const targetWindow = screen1Windows[0];
-    // Dùng lại tab đang mở của bất kỳ trang hợp âm nào trong danh sách
-    const chordTab = targetWindow.tabs?.find(tt => {
-        try { return findSiteByHost(new URL(tt.url).hostname) >= 0; } catch (_) { return false; }
-    });
+    // Dùng lại tab hợp âm (hoặc tab "Đang tìm...") đang mở
+    const chordTab = targetWindow.tabs?.find(tt => isOurTab(tt.url));
+    let tabId;
     if (chordTab) {
         await chrome.tabs.update(chordTab.id, { url, active: true });
+        tabId = chordTab.id;
     } else {
-        await chrome.tabs.create({ windowId: targetWindow.id, url, active: true });
+        const created = await chrome.tabs.create({ windowId: targetWindow.id, url, active: true });
+        tabId = created?.id;
     }
     await chrome.windows.update(targetWindow.id, { focused: true });
+    return tabId;
+}
+
+// Chuyển tab "Đang tìm..." sang trang kết quả; tab bị đóng thì mở lại
+async function navigateResult(tabId, url) {
+    if (tabId != null) {
+        try { await chrome.tabs.update(tabId, { url, active: true }); return; } catch (_) { /* tab đã bị đóng */ }
+    }
+    await openOnScreen1(url);
+}
+
+// ── Nhớ kết quả AI theo tiêu đề (bấm lại cùng video thì khỏi gọi AI) ──
+const AI_CACHE_KEY = "aiCache";
+async function getCachedAi(rawTitle) {
+    try {
+        const { [AI_CACHE_KEY]: cache = {} } = await chrome.storage.session.get(AI_CACHE_KEY);
+        return cache[rawTitle] || null;
+    } catch (_) { return null; }
+}
+async function setCachedAi(rawTitle, value) {
+    try {
+        const { [AI_CACHE_KEY]: cache = {} } = await chrome.storage.session.get(AI_CACHE_KEY);
+        cache[rawTitle] = value;
+        const keys = Object.keys(cache);
+        if (keys.length > 50) delete cache[keys[0]];
+        await chrome.storage.session.set({ [AI_CACHE_KEY]: cache });
+    } catch (_) { /* không có storage.session thì thôi */ }
+}
+
+function sameSong(a, b) {
+    return !!a && !!b && removeAccents(a.title) === removeAccents(b.title) && removeAccents(a.artist || "") === removeAccents(b.artist || "");
+}
+
+// strictArtist = false khi tên ca sĩ chỉ do Regex đoán (có thể là tên phim/kênh)
+function runSearch(guess, strictArtist = true) {
+    const queries = buildSearchQueries(guess.title, guess.artist, guess.altTitles);
+    return fastSearch(guess.title, guess.artist, queries, { strictArtist })
+        .catch(e => { console.warn("⚠️ Tìm nhanh lỗi:", e); return { siteIndex: -1, report: [] }; })
+        .then(found => ({ guess, queries, found, weakArtist: !strictArtist }));
 }
 
 // ── LUỒNG CHẠY CHÍNH ──
@@ -398,74 +444,86 @@ chrome.action.onClicked.addListener(async (tab) => {
         return;
     }
 
+    const t0 = Date.now();
+    chrome.action.setBadgeBackgroundColor({ color: "#3b82f6" });
+    chrome.action.setBadgeText({ text: "…" });
+    let loadingTabId = null;
+
     try {
-        const t0 = Date.now();
-        const results = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: getVideoInfo });
+        const [results, stored] = await Promise.all([
+            chrome.scripting.executeScript({ target: { tabId: tab.id }, func: getVideoInfo }),
+            chrome.storage.local.get(["geminiKey", "geminiModel", "dynamicExceptions"])
+        ]);
         const info = results?.[0]?.result;
         if (!info?.title) { console.log("❌ Không lấy được title từ trang web."); return; }
 
         const rawTitle = info.title;
         const channel = info.channel || "";
+        const { geminiKey, geminiModel, dynamicExceptions = [] } = stored;
         console.log("📝 BƯỚC 2: Title lấy được:", rawTitle, channel ? `(kênh: ${channel})` : "");
 
-        // Kéo API Key, model và danh sách ngoại lệ Local từ bộ nhớ Chrome
-        const { geminiKey, geminiModel, dynamicExceptions = [] } =
-            await chrome.storage.local.get(["geminiKey", "geminiModel", "dynamicExceptions"]);
+        // Mở ngay tab "Đang tìm..." để bấm là thấy phản hồi, không phải chờ AI + tải trang
+        loadingTabId = await openOnScreen1(chrome.runtime.getURL(`loading.html?t=${encodeURIComponent(rawTitle)}`));
 
-        let title = "";
-        let artist = "";
-        let altTitles = [];
+        let search; // { guess, queries, found }
 
-        // ƯU TIÊN 0: QUÉT NGOẠI LỆ TRƯỚC TIÊN
+        // ƯU TIÊN 0: NGOẠI LỆ
         const exceptionMatch = checkExceptions(rawTitle, dynamicExceptions);
         if (exceptionMatch) {
             console.log("⭐ Trúng ngoại lệ đặc biệt!", exceptionMatch);
-            title = exceptionMatch.title;
-            artist = exceptionMatch.artist || "";
-        }
+            search = await runSearch({ title: exceptionMatch.title, artist: exceptionMatch.artist || "", altTitles: [] });
+        } else {
+            // Regex chạy tức thì; bắt đầu tìm luôn theo kết quả Regex trong lúc chờ AI.
+            // AI ra cùng bài thì dùng luôn kết quả đó → tiết kiệm thời gian tải trang.
+            const r = extractByRegex(rawTitle);
+            const regexGuess = { title: cleanSongField(r.title), artist: cleanSongField(r.artist), altTitles: [] };
+            console.log("⚙️ Kết quả Regex:", regexGuess);
+            const regexSearch = regexGuess.title ? runSearch(regexGuess, false) : null;
 
-        // ƯU TIÊN 1: DÙNG AI (Chỉ chạy nếu không trúng ngoại lệ)
-        if (!title && geminiKey) {
-            try {
-                const ai = await extractByGemini(rawTitle, geminiKey, geminiModel, channel);
-                console.log("✅ BƯỚC 4: Kết quả Gemini trả về:", ai);
-                if (ai.title) {
-                    title = cleanSongField(ai.title) || ai.title;
-                    artist = cleanSongField(ai.artist);
-                    altTitles = (ai.altTitles || []).map(cleanSongField).filter(Boolean);
+            let aiGuess = null;
+            if (geminiKey) {
+                aiGuess = await getCachedAi(rawTitle);
+                if (!aiGuess) {
+                    try {
+                        const ai = await extractByGemini(rawTitle, geminiKey, geminiModel, channel);
+                        console.log(`✅ BƯỚC 4: Gemini (${Date.now() - t0} ms):`, ai);
+                        if (ai.title) {
+                            aiGuess = {
+                                title: cleanSongField(ai.title) || ai.title,
+                                artist: cleanSongField(ai.artist),
+                                altTitles: (ai.altTitles || []).map(cleanSongField).filter(Boolean)
+                            };
+                            await setCachedAi(rawTitle, aiGuess);
+                        }
+                        await clearAiError();
+                    } catch (e) {
+                        console.warn("⚠️ BƯỚC 4 LỖI: Gemini thất bại:", e.message);
+                        await reportAiError(e.message);
+                    }
                 }
-                await clearAiError();
-            } catch (e) {
-                console.warn("⚠️ BƯỚC 4 LỖI: Gemini thất bại:", e.message);
-                await reportAiError(e.message);
+            }
+
+            if (aiGuess && !sameSong(aiGuess, regexGuess)) {
+                search = await runSearch(aiGuess);
+            } else if (regexSearch) {
+                search = await regexSearch;
+                if (aiGuess) { search.weakArtist = false; search.guess = aiGuess; } // dùng cách viết hoa chuẩn của AI
+                if (aiGuess && search.found.status === "weak") {
+                    // AI xác nhận đúng ca sĩ → bài cùng tên của ca sĩ khác không được dùng
+                    search.found = { siteIndex: -1, report: search.found.report };
+                }
             }
         }
 
-        // ƯU TIÊN 2: DÙNG REGEX (Dự phòng)
-        if (!title) {
-            console.log("⚙️ Đang chạy dự phòng bằng Regex...");
-            const regexResult = extractByRegex(rawTitle);
-            title = cleanSongField(regexResult.title);
-            artist = cleanSongField(regexResult.artist);
-            console.log("⚙️ Kết quả Regex:", regexResult);
-        }
-
-        if (!title) {
-            console.log("❌ Không có title, hủy mở tab mới.");
+        if (!search?.guess?.title) {
+            console.log("❌ Không có title, hủy.");
+            await navigateResult(loadingTabId, CHORD_SITES[0].searchUrl(cleanSongField(rawTitle) || rawTitle));
             return;
         }
 
-        const queries = buildSearchQueries(title, artist, altTitles);
-        const base = { title, artist, queries, queryIndex: 0, ts: Date.now() };
-
-        // BƯỚC 5: Tìm ngầm cùng lúc trên cả 3 trang, mở thẳng trang bài hát
-        let found = { siteIndex: -1, report: [] };
-        try {
-            found = await fastSearch(title, artist, queries);
-        } catch (e) {
-            console.warn("⚠️ Tìm nhanh lỗi:", e);
-        }
+        const { guess, queries, found } = search;
         console.log(`⏱️ Tìm xong sau ${Date.now() - t0} ms:`, found);
+        const base = { title: guess.title, artist: guess.artist, strictArtist: !search.weakArtist, queries, queryIndex: 0, ts: Date.now() };
 
         let url;
         if (found.siteIndex >= 0) {
@@ -480,15 +538,24 @@ chrome.action.onClicked.addListener(async (tab) => {
                 await chrome.storage.local.set({ pendingSearch: { ...base, siteIndex: firstFailed, tried, stage: "search" } });
                 url = CHORD_SITES[firstFailed].searchUrl(queries[0]);
             } else {
-                // Không trang nào có: mở kết quả tìm tên bài trên Hợp Âm Chuẩn để bạn tự chọn
+                // Không trang nào có đúng bài + ca sĩ: mở kết quả tìm tên bài để bạn tự chọn
                 await chrome.storage.local.set({ pendingSearch: { ...base, siteIndex: 0, tried, stage: "done" } });
-                url = CHORD_SITES[0].searchUrl(title);
+                url = CHORD_SITES[0].searchUrl(guess.title);
             }
         }
         console.log("🚀 BƯỚC 6: Mở link:", url);
-        await openOnScreen1(url);
+        await navigateResult(loadingTabId, url);
 
     } catch (err) {
         console.error("🔥 LỖI TỔNG:", err);
+    } finally {
+        // Giữ chữ "AI!" nếu AI vừa lỗi, còn lại thì xoá dấu "…"
+        const { lastAiError } = await chrome.storage.local.get("lastAiError");
+        if (lastAiError) {
+            chrome.action.setBadgeBackgroundColor({ color: "#e94560" });
+            chrome.action.setBadgeText({ text: "AI!" });
+        } else {
+            chrome.action.setBadgeText({ text: "" });
+        }
     }
 });

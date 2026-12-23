@@ -18,6 +18,7 @@ const CHORD_SITES = [
         songLinkPattern: /\/song\/\d+/,
         // /song/10220/sign-of-the-times/<người đăng> → cùng 1 bài
         canonicalKey: u => (u.pathname.match(/\/song\/(\d+)/) || [])[1] || u.href,
+        artistLinkPattern: /\/artist\/\d+/,
         parseSongUrl: u => ({ title: slugToWords((u.pathname.match(/\/song\/\d+\/([^/]+)/) || [])[1]), artist: "" }),
         lyricSelectors: [".song-lyric", "#song-lyric-content"],
         scrollFallback: 290
@@ -32,6 +33,7 @@ const CHORD_SITES = [
         resultSelector: null,
         songLinkPattern: /\/chord\/song\/[^/]+\/[A-Za-z0-9]+\.html/,
         canonicalKey: u => (u.pathname.match(/\/([A-Za-z0-9]+)\.html$/) || [])[1] || u.href,
+        artistLinkPattern: /\/chord\/(singer|artist)\//,
         parseSongUrl: u => ({ title: slugToWords((u.pathname.match(/\/chord\/song\/([^/]+)\//) || [])[1]), artist: "" }),
         lyricSelectors: ["#lyric", ".lyric", "#song-lyric", ".song-lyric", ".chord-lyric", "#chord-lyric"],
         scrollFallback: 300
@@ -47,6 +49,7 @@ const CHORD_SITES = [
         // Chỉ lấy bản "chords", bỏ qua tab/bass/ukulele...
         songLinkPattern: /\/tab\/[^/]+\/[^/?#]*-chords-\d+/,
         canonicalKey: u => u.pathname,
+        artistLinkPattern: /\/artist\/[^/]+$/,
         parseSongUrl: u => {
             const m = u.pathname.match(/\/tab\/([^/]+)\/(.+?)-chords-\d+/) || [];
             return { title: slugToWords(m[2]), artist: slugToWords(m[1]) };
@@ -126,6 +129,70 @@ function scoreCandidateBothWays(songText, blockText, title, artist) {
     return Math.max(normal, swapped);
 }
 
+// ── Ca sĩ có khớp không? ──
+// candidateArtists: tên ca sĩ đọc được trên trang kết quả (có thể nhiều người: "Ava Max, David Guetta")
+function artistMatches(candidateArtists, artist) {
+    const want = removeAccents(artist).split(/[^a-z0-9]+/).filter(w => w.length > 1 && !["the", "ft", "feat", "and", "band"].includes(w));
+    if (want.length === 0) return true;
+    const names = candidateArtists.flatMap(a => String(a || "").split(/,|&|\/|\bft\.?\b|\bfeat\.?\b|\bx\b/i));
+    return names.some(name => {
+        const have = removeAccents(name).split(/[^a-z0-9]+/).filter(Boolean);
+        if (have.length === 0) return false;
+        const hit = want.filter(w => have.includes(w)).length;
+        // "Ngọt" ↔ "Ngọt Band", "Sơn Tùng M-TP" ↔ "Sơn Tùng" đều tính là khớp
+        return hit / want.length >= 0.5 || (hit > 0 && hit / have.length >= 0.5);
+    });
+}
+
+// Đánh giá 1 kết quả: { score, status }
+//   status "match"    : đúng tên bài và đúng ca sĩ
+//   status "none"     : không biết ca sĩ cần tìm → chỉ xét tên bài
+//   status "unknown"  : đúng tên bài nhưng trang không ghi ca sĩ
+//   status "mismatch" : đúng tên bài nhưng KHÁC ca sĩ (VD Forever Young của BLACKPINK khi tìm Alphaville) → loại
+//   status "weak"     : như mismatch nhưng tên ca sĩ chỉ do Regex đoán (strictArtist = false) → dự phòng cuối
+// candidate: { text, artists: [], block }
+function evaluateCandidate(candidate, title, artist, { strictArtist = true } = {}) {
+    const judge = (t, a) => {
+        const score = scoreCandidate(candidate.text, "", t, "");
+        if (!a) return { score, status: "none" };
+        if (score < MIN_MATCH_SCORE) return { score, status: "unknown" }; // sai tên bài thì ca sĩ đúng cũng không cứu
+        if (candidate.artists && candidate.artists.length) {
+            if (artistMatches(candidate.artists, a)) return { score: score + 40, status: "match" };
+            return { score, status: strictArtist ? "mismatch" : "weak" };
+        }
+        // Trang không có link ca sĩ: xem tên ca sĩ có nằm trong khối kết quả không
+        const blockWords = removeAccents(candidate.block || "").split(/[^a-z0-9]+/);
+        const want = removeAccents(a).split(/[^a-z0-9]+/).filter(w => w.length > 1);
+        const found = want.length && want.every(w => blockWords.includes(w));
+        return found ? { score: score + 40, status: "match" } : { score, status: "unknown" };
+    };
+    const rank = { match: 4, none: 3, unknown: 2, weak: 1, mismatch: 0 };
+    const normal = judge(title, artist);
+    if (!artist) return normal;
+    // Phòng trường hợp tách ngược "Bài - Ca sĩ"
+    const swapped = judge(artist, title);
+    swapped.score -= 20;
+    const ok = x => x.score >= MIN_MATCH_SCORE && x.status !== "mismatch";
+    if (ok(normal) && ok(swapped)) return rank[swapped.status] > rank[normal.status] ? swapped : normal;
+    if (ok(swapped) && !ok(normal)) return swapped;
+    return normal;
+}
+
+// Chọn kết quả: ưu tiên đúng ca sĩ; "unknown" rồi "weak" chỉ là phương án dự phòng
+function pickCandidates(candidates, title, artist, opts = {}) {
+    let best = null, unknown = null, weak = null;
+    candidates.forEach(c => {
+        const ev = evaluateCandidate(c, title, artist, opts);
+        if (ev.score < MIN_MATCH_SCORE || ev.status === "mismatch") return;
+        const item = { ...c, ...ev, score: ev.score - (c.queryIndex || 0) * 0.5 };
+        const better = cur => !cur || item.score > cur.score;
+        if (ev.status === "unknown") { if (better(unknown)) unknown = item; }
+        else if (ev.status === "weak") { if (better(weak)) weak = item; }
+        else if (better(best)) best = item;
+    });
+    return { best, tentative: unknown || weak };
+}
+
 if (typeof module !== "undefined") {
-    module.exports = { CHORD_SITES, findSiteByHost, removeAccents, scoreCandidate, scoreCandidateBothWays, buildSearchQueries, MIN_MATCH_SCORE };
+    module.exports = { CHORD_SITES, findSiteByHost, removeAccents, scoreCandidate, scoreCandidateBothWays, buildSearchQueries, artistMatches, evaluateCandidate, pickCandidates, MIN_MATCH_SCORE };
 }

@@ -28,10 +28,14 @@
             if (links.length === 0 && attempts < MAX_POLLS) return;
             clearInterval(timer);
 
-            const best = pickBest(links, pendingSearch.title, pendingSearch.artist);
+            const { best, tentative } = pickCandidates(links.map(toCandidate), pendingSearch.title, pendingSearch.artist, { strictArtist: pendingSearch.strictArtist !== false });
+            if (tentative && !pendingSearch.tentative) {
+                // Đúng tên bài nhưng trang không ghi ca sĩ: nhớ lại, thử trang khác trước
+                pendingSearch.tentative = { href: tentative.href, siteIndex };
+            }
             if (best) {
                 console.log(`[Tìm Hợp Âm] ${site.name}: chọn "${best.text}" (điểm ${best.score.toFixed(0)})`);
-                await savePending({ stage: "scroll" });
+                await savePending({ stage: "scroll", tentative: null });
                 window.location.replace(best.href);
             } else {
                 console.log(`[Tìm Hợp Âm] ${site.name} "${queries[queryIndex]}": không có bài khớp (${links.length} kết quả).`);
@@ -52,7 +56,7 @@
     if (pendingSearch.stage === "done" && pendingSearch.siteIndex === siteIndex) {
         await chrome.storage.local.remove("pendingSearch");
         const names = (pendingSearch.tried || []).map(i => CHORD_SITES[i]?.name).filter(Boolean).join(", ");
-        showToast(`Không tìm thấy bài khớp với "${pendingSearch.title}" trên ${names}. Đây là kết quả tìm kiếm để bạn tự chọn.`);
+        showToast(`Không tìm thấy ${songLabel()} trên ${names}. Đây là kết quả tìm tên bài để bạn tự chọn.`);
     }
 
     // ────────────────────────────────────────────────────────
@@ -70,13 +74,19 @@
             window.location.replace(CHORD_SITES[next].searchUrl(queries[0]));
             return;
         }
+        // Hết trang mà có bài đúng tên (trang không ghi ca sĩ) → mở bài đó
+        if (pendingSearch.tentative) {
+            await savePending({ siteIndex: pendingSearch.tentative.siteIndex, tried, stage: "scroll" });
+            window.location.replace(pendingSearch.tentative.href);
+            return;
+        }
         // Hết trang: quay về kết quả tìm kiếm của trang đầu tiên để người dùng tự chọn
         if (siteIndex === 0) {
             await chrome.storage.local.remove("pendingSearch");
-            showToast(`Không tìm thấy bài khớp với "${pendingSearch.title}".`);
+            showToast(`Không tìm thấy ${songLabel()}.`);
         } else {
             await savePending({ siteIndex: 0, queryIndex: 0, tried, stage: "done" });
-            window.location.replace(CHORD_SITES[0].searchUrl(queries[0]));
+            window.location.replace(CHORD_SITES[0].searchUrl(pendingSearch.title));
         }
     }
 
@@ -93,15 +103,30 @@
         });
     }
 
-    function pickBest(links, title, artist) {
-        let best = null;
-        for (const a of links) {
-            const text = (a.textContent || "").trim();
-            const block = (a.parentElement || a).textContent || "";
-            const score = scoreCandidateBothWays(text, block, title, artist);
-            if (!best || score > best.score) best = { href: a.href, text, score };
+    function songLabel() {
+        return pendingSearch.artist ? `"${pendingSearch.title}" của ${pendingSearch.artist}` : `"${pendingSearch.title}"`;
+    }
+
+    // Đọc tên bài + ca sĩ của 1 kết quả trên trang
+    function toCandidate(a) {
+        const url = new URL(a.href);
+        const key = u => site.canonicalKey ? site.canonicalKey(u) : u.href;
+        // Khối kết quả: tổ tiên lớn nhất vẫn chỉ chứa đúng 1 bài
+        let box = a.parentElement || a;
+        for (let el = box; el && el !== document.body; el = el.parentElement) {
+            const songs = new Set(Array.from(el.querySelectorAll ? el.querySelectorAll("a[href]") : [])
+                .filter(x => site.songLinkPattern.test(x.href)).map(x => { try { return key(new URL(x.href)); } catch (_) { return x.href; } }));
+            if (songs.size > 1) break;
+            box = el;
         }
-        return best && best.score >= MIN_MATCH_SCORE ? best : null;
+        const artists = site.artistLinkPattern && box.querySelectorAll
+            ? Array.from(box.querySelectorAll("a[href]")).filter(x => { try { return site.artistLinkPattern.test(new URL(x.href).pathname); } catch (_) { return false; } })
+                .map(x => (x.textContent || "").trim()).filter(Boolean)
+            : [];
+        const fromUrl = site.parseSongUrl ? site.parseSongUrl(url) : { title: "", artist: "" };
+        if (fromUrl.artist) artists.push(fromUrl.artist);
+        const text = (a.textContent || "").trim() || fromUrl.title;
+        return { href: a.href, text, artists, block: (box.textContent || "").slice(0, 400) };
     }
 
     function scrollToLyrics(s) {
