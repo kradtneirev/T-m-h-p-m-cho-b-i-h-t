@@ -1,23 +1,30 @@
 {
   "manifest_version": 3,
   "name": "Tìm Hợp Âm Nhanh Siêu Cấp",
-  "version": "5.3",
-  "description": "Dùng AI tự động nhận diện tên bài hát và mở Hợp Âm Chuẩn tại màn hình 1",
+  "version": "5.8",
+  "description": "Dùng AI nhận diện tên bài hát và mở hợp âm (Hợp Âm Chuẩn, Hợp Âm Việt, Ultimate Guitar) tại màn hình 1",
   "permissions": ["tabs", "scripting", "activeTab", "system.display", "storage", "declarativeNetRequest"],
   "host_permissions": [
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "https://*.hopamchuan.com/*",
+    "https://*.hopamviet.vn/*",
+    "https://*.ultimate-guitar.com/*"
   ],
   "options_page": "options.html",
   "action": {
-    "default_title": "Tìm trên Hợp Âm Chuẩn"
+    "default_title": "Tìm hợp âm bài đang phát"
   },
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": ["*://*.hopamchuan.com/*"],
-      "js": ["content.js"]
+      "matches": [
+        "*://*.hopamchuan.com/*",
+        "*://*.hopamviet.vn/*",
+        "*://*.ultimate-guitar.com/*"
+      ],
+      "js": ["sites.js", "content.js"]
     }
   ]
 }

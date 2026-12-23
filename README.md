@@ -8,6 +8,8 @@ Cơ chế dự phòng (Fallback): Tự động chuyển sang Regex nếu API l�
 
 Customizable: Tự thêm luật ngoại lệ (Exceptions) cho các bài hát đặc thù mà không cần sửa code.
 
+Tìm nhiều trang cùng lúc: Tải ngầm kết quả của Hợp Âm Chuẩn, Hợp Âm Việt, Ultimate Guitar song song rồi mở thẳng trang bài hát (ưu tiên Hợp Âm Chuẩn). Trang nào không đọc được thì mới mở tab dò như cũ.
+
 Smart Scrolling: Tự động cuộn trang web Hợp Âm Chuẩn xuống đúng vị trí phần lời và hợp âm để bạn cầm đàn là chơi ngay.
 
 Chống chọn nhầm: Thuật toán chấm điểm thông minh, tự động "ngậm miệng" nếu không tìm thấy bài hát chính xác thay vì chọn bài bậy.
@@ -28,7 +30,9 @@ Nhấn vào icon của extension trên thanh công cụ, chọn Tùy chọn (Opt
 
 Lấy API Key miễn phí tại Google AI Studio.
 
-Dán Key vào ô cài đặt và nhấn Lưu.
+Dán Key vào ô cài đặt và nhấn Lưu, rồi bấm Kiểm tra AI để chắc chắn key chạy được.
+
+Ô Model có thể để trống: extension tự thử gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.1-flash-lite. Khi AI lỗi, icon hiện chữ "AI!" và trang Tùy chọn ghi rõ lý do (key sai, hết lượt miễn phí, model ngừng...).
 
 🛠 Cách đóng góp ngoại lệ (Local)
 Nếu bạn thấy bài hát nào đó nhận diện sai, hãy vào phần Tùy chọn (Options) của extension:
@@ -38,3 +42,6 @@ Nhập các từ khóa nhận diện trên YouTube (phân cách bằng dấu ph�
 Nhập tên bài hát và ca sĩ chuẩn mà bạn muốn tìm kiếm.
 
 Nhấn Thêm ngoại lệ.
+
+🧪 Chạy test
+Cần Node 18+: node tests/run-tests.js (giả lập Chrome, không cần mở trình duyệt).
