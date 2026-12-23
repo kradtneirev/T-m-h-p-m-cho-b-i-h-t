@@ -28,13 +28,13 @@
             if (links.length === 0 && attempts < MAX_POLLS) return;
             clearInterval(timer);
 
-            const { best, tentative } = pickCandidates(links.map(toCandidate), pendingSearch.title, pendingSearch.artist, { strictArtist: pendingSearch.strictArtist !== false });
+            const { best, tentative } = pickCandidates(links.map(toCandidate), pendingSearch.title, pendingSearch.artist, { strictArtist: pendingSearch.strictArtist !== false, covers: pendingSearch.covers || [] });
             if (tentative && !pendingSearch.tentative) {
                 // Đúng tên bài nhưng trang không ghi ca sĩ: nhớ lại, thử trang khác trước
                 pendingSearch.tentative = { href: tentative.href, siteIndex };
             }
-            // Hợp Âm Chuẩn: đúng tên bài mà không ghi ca sĩ thì vẫn chọn luôn
-            const pick = best || (site.preferred && tentative?.status === "unknown" ? tentative : null);
+            // Hợp Âm Chuẩn: đúng tên bài mà không ghi ca sĩ, hoặc bản cover của chính bài đó → chọn luôn
+            const pick = best || (preferredAccepts(site, tentative) ? tentative : null);
             if (pick) {
                 console.log(`[Tìm Hợp Âm] ${site.name}: chọn "${pick.text}" (điểm ${pick.score.toFixed(0)})`);
                 await savePending({ stage: "scroll", tentative: null });

@@ -90,8 +90,8 @@ async function fetchSearchPage(site, query) {
     }
 }
 
-// Kết quả tốt nhất của 1 trang qua mọi cách tìm.
-async function searchOneSite(site, queries, title, artist, opts) {
+// Tải mọi cách tìm của 1 trang → { all: [ứng viên], failed, errors }
+async function fetchSite(site, queries) {
     const settled = await Promise.allSettled(queries.map(q => fetchSearchPage(site, q)));
     const all = [];
     let okCount = 0;
@@ -100,34 +100,41 @@ async function searchOneSite(site, queries, title, artist, opts) {
         okCount++;
         r.value.forEach(c => all.push({ ...c, queryIndex: qi, query: queries[qi] }));
     });
-    const { best, tentative } = pickCandidates(all, title, artist, opts);
     const errors = settled.filter(r => r.status === "rejected").map(r => r.reason?.message || String(r.reason));
     // Tải được nhưng không đọc ra link bài nào → có thể trang đổi giao diện hoặc kết quả hiện bằng JS,
     // nên coi như "chưa kiểm tra được" để background mở tab dò lại bằng content.js
-    return { best, tentative, failed: okCount === 0 || all.length === 0, errors };
+    return { all, failed: okCount === 0 || all.length === 0, errors };
 }
 
-// Chạy cả 3 trang song song.
+// Bắt đầu tải cả 3 trang cùng lúc; trả về mảng Promise (mỗi trang 1 cái)
+function fetchAllSites(queries) {
+    return CHORD_SITES.map(site => fetchSite(site, queries));
+}
+
+// Chọn bài từ kết quả các trang (có thể đang tải dở).
 // - Trang ưu tiên cao nhất có bài ĐÚNG tên + ca sĩ → mở luôn, không đợi trang sau.
+// - Hợp Âm Chuẩn có bài đúng tên mà không ghi ca sĩ, hoặc là bản cover của chính bài đó → cũng mở luôn.
 // - Bài cùng tên nhưng KHÁC ca sĩ thì bỏ (không mở nhầm bản BLACKPINK khi tìm Alphaville).
-// - Bài đúng tên mà trang không ghi ca sĩ chỉ dùng khi không trang nào có bản đúng ca sĩ.
-async function fastSearch(title, artist, queries, opts = {}) {
-    const jobs = CHORD_SITES.map(site => searchOneSite(site, queries, title, artist, opts));
+async function selectFromSites(sitePromises, title, artist, opts = {}) {
     const report = [];
     let fallback = null;
-    const rank = { unknown: 2, weak: 1 };
-    for (let i = 0; i < jobs.length; i++) {
-        const r = await jobs[i];
+    const rank = { unknown: 3, cover: 2, weak: 1 };
+    for (let i = 0; i < sitePromises.length; i++) {
+        const r = await sitePromises[i];
         report.push({ siteIndex: i, failed: r.failed, errors: r.errors });
-        if (r.best) return { siteIndex: i, ...r.best, report };
-        // Trang ưu tiên (Hợp Âm Chuẩn): đúng tên bài, trang không ghi ca sĩ → vẫn mở luôn
-        if (CHORD_SITES[i].preferred && r.tentative?.status === "unknown") return { siteIndex: i, ...r.tentative, report };
-        if (r.tentative && (!fallback || rank[r.tentative.status] > rank[fallback.status])) fallback = { siteIndex: i, ...r.tentative };
+        const { best, tentative } = pickCandidates(r.all, title, artist, opts);
+        if (best) return { siteIndex: i, ...best, report };
+        if (preferredAccepts(CHORD_SITES[i], tentative)) return { siteIndex: i, ...tentative, report };
+        if (tentative && (!fallback || rank[tentative.status] > rank[fallback.status])) fallback = { siteIndex: i, ...tentative };
     }
     if (fallback) return { ...fallback, report };
     return { siteIndex: -1, report };
 }
 
+async function fastSearch(title, artist, queries, opts = {}) {
+    return selectFromSites(fetchAllSites(queries), title, artist, opts);
+}
+
 if (typeof module !== "undefined") {
-    module.exports = { decodeEntities, stripTags, extractCandidatesFromHtml, fastSearch };
+    module.exports = { decodeEntities, stripTags, extractCandidatesFromHtml, fetchAllSites, selectFromSites, fastSearch };
 }

@@ -170,15 +170,17 @@ function artistMatches(candidateArtists, artist) {
 //   status "none"     : không biết ca sĩ cần tìm → chỉ xét tên bài
 //   status "unknown"  : đúng tên bài nhưng trang không ghi ca sĩ
 //   status "mismatch" : đúng tên bài nhưng KHÁC ca sĩ (VD Forever Young của BLACKPINK khi tìm Alphaville) → loại
+//   status "cover"    : đúng tên bài, ca sĩ là người đã cover chính bài này (AI cho biết qua covers)
 //   status "weak"     : như mismatch nhưng tên ca sĩ chỉ do Regex đoán (strictArtist = false) → dự phòng cuối
 // candidate: { text, artists: [], block }
-function evaluateCandidate(candidate, title, artist, { strictArtist = true } = {}) {
+function evaluateCandidate(candidate, title, artist, { strictArtist = true, covers = [] } = {}) {
     const judge = (t, a) => {
         const score = scoreCandidate(candidate.text, "", t, "");
         if (!a) return { score, status: "none" };
         if (score < MIN_MATCH_SCORE) return { score, status: "unknown" }; // sai tên bài thì ca sĩ đúng cũng không cứu
         if (candidate.artists && candidate.artists.length) {
             if (artistMatches(candidate.artists, a)) return { score: score + 40, status: "match" };
+            if (covers.some(c => artistMatches(candidate.artists, c))) return { score: score + 20, status: "cover" };
             return { score, status: strictArtist ? "mismatch" : "weak" };
         }
         // Trang không có link ca sĩ: xem tên ca sĩ có nằm trong khối kết quả không
@@ -187,7 +189,7 @@ function evaluateCandidate(candidate, title, artist, { strictArtist = true } = {
         const found = want.length && want.every(w => blockWords.includes(w));
         return found ? { score: score + 40, status: "match" } : { score, status: "unknown" };
     };
-    const rank = { match: 4, none: 3, unknown: 2, weak: 1, mismatch: 0 };
+    const rank = { match: 5, none: 4, unknown: 3, cover: 2, weak: 1, mismatch: 0 };
     const normal = judge(title, artist);
     if (!artist) return normal;
     // Phòng trường hợp tách ngược "Bài - Ca sĩ"
@@ -199,21 +201,27 @@ function evaluateCandidate(candidate, title, artist, { strictArtist = true } = {
     return normal;
 }
 
-// Chọn kết quả: ưu tiên đúng ca sĩ; "unknown" rồi "weak" chỉ là phương án dự phòng
+// Chọn kết quả: ưu tiên đúng ca sĩ; "unknown", "cover" rồi "weak" chỉ là phương án dự phòng
 function pickCandidates(candidates, title, artist, opts = {}) {
-    let best = null, unknown = null, weak = null;
+    let best = null, unknown = null, cover = null, weak = null;
     candidates.forEach(c => {
         const ev = evaluateCandidate(c, title, artist, opts);
         if (ev.score < MIN_MATCH_SCORE || ev.status === "mismatch") return;
         const item = { ...c, ...ev, score: ev.score - (c.queryIndex || 0) * 0.5 };
         const better = cur => !cur || item.score > cur.score;
         if (ev.status === "unknown") { if (better(unknown)) unknown = item; }
+        else if (ev.status === "cover") { if (better(cover)) cover = item; }
         else if (ev.status === "weak") { if (better(weak)) weak = item; }
         else if (better(best)) best = item;
     });
-    return { best, tentative: unknown || weak };
+    return { best, tentative: unknown || cover || weak };
+}
+
+// Trang ưu tiên (Hợp Âm Chuẩn) nhận luôn bản không ghi ca sĩ hoặc bản cover của chính bài đó
+function preferredAccepts(site, tentative) {
+    return !!(site.preferred && tentative && (tentative.status === "unknown" || tentative.status === "cover"));
 }
 
 if (typeof module !== "undefined") {
-    module.exports = { CHORD_SITES, findSiteByHost, removeAccents, scoreCandidate, scoreCandidateBothWays, buildSearchQueries, artistMatches, evaluateCandidate, pickCandidates, MIN_MATCH_SCORE };
+    module.exports = { CHORD_SITES, findSiteByHost, removeAccents, scoreCandidate, scoreCandidateBothWays, buildSearchQueries, artistMatches, evaluateCandidate, pickCandidates, preferredAccepts, MIN_MATCH_SCORE };
 }

@@ -88,7 +88,8 @@ Quy tắc:
 - Tên kênh có thể là ca sĩ, hãng đĩa hoặc người đăng lại; chỉ dùng khi hợp lý.
 - Mashup/liên khúc: giữ nguyên tên mashup.
 - "alt_titles": tối đa 2 tên khác hay dùng của bài (tên tiếng Anh/tiếng Việt, tên viết khác). Không có thì để [].
-Chỉ trả về JSON: {"title": "tên bài", "artist": "ca sĩ gốc hoặc \"\"", "alt_titles": []}
+- "covers": tối đa 5 ca sĩ/nhóm nổi tiếng đã hát lại (cover) CHÍNH bài này, cùng giai điệu và lời (VD "Forever Young" của Alphaville: One Direction đã cover). Không ghi ca sĩ của bài KHÁC trùng tên. Không biết chắc thì để [].
+Chỉ trả về JSON: {"title": "tên bài", "artist": "ca sĩ gốc hoặc \"\"", "alt_titles": [], "covers": []}
 
 Tiêu đề: ${JSON.stringify(rawTitle)}${channel ? `\nTên kênh: ${JSON.stringify(channel)}` : ""}`;
 }
@@ -171,7 +172,8 @@ function parseGeminiJson(text, model = "Gemini") {
     return {
         title: typeof obj.title === "string" ? obj.title.trim() : "",
         artist: typeof obj.artist === "string" ? obj.artist.trim() : "",
-        altTitles: Array.isArray(obj.alt_titles) ? obj.alt_titles.filter(x => typeof x === "string" && x.trim()).slice(0, 2) : []
+        altTitles: Array.isArray(obj.alt_titles) ? obj.alt_titles.filter(x => typeof x === "string" && x.trim()).slice(0, 2) : [],
+        covers: Array.isArray(obj.covers) ? obj.covers.filter(x => typeof x === "string" && x.trim()).map(x => x.trim()).slice(0, 5) : []
     };
 }
 
@@ -427,12 +429,17 @@ function sameSong(a, b) {
     return !!a && !!b && removeAccents(a.title) === removeAccents(b.title) && removeAccents(a.artist || "") === removeAccents(b.artist || "");
 }
 
-// strictArtist = false khi tên ca sĩ chỉ do Regex đoán (có thể là tên phim/kênh)
-function runSearch(guess, strictArtist = true) {
-    const queries = buildSearchQueries(guess.title, guess.artist, guess.altTitles);
-    return fastSearch(guess.title, guess.artist, queries, { strictArtist })
+// Chọn bài từ các trang đã/đang tải. strictArtist = false khi tên ca sĩ chỉ do Regex đoán
+// (có thể là tên phim/kênh); covers = ca sĩ đã cover bài này (do AI cho biết).
+function selectFor(guess, queries, fetches, strictArtist) {
+    return selectFromSites(fetches, guess.title, guess.artist, { strictArtist, covers: guess.covers || [] })
         .catch(e => { console.warn("⚠️ Tìm nhanh lỗi:", e); return { siteIndex: -1, report: [] }; })
         .then(found => ({ guess, queries, found, weakArtist: !strictArtist }));
+}
+
+function runSearch(guess, strictArtist = true) {
+    const queries = buildSearchQueries(guess.title, guess.artist, guess.altTitles);
+    return selectFor(guess, queries, fetchAllSites(queries), strictArtist);
 }
 
 // ── LUỒNG CHẠY CHÍNH ──
@@ -478,7 +485,8 @@ chrome.action.onClicked.addListener(async (tab) => {
             const r = extractByRegex(rawTitle);
             const regexGuess = { title: cleanSongField(r.title), artist: cleanSongField(r.artist), altTitles: [] };
             console.log("⚙️ Kết quả Regex:", regexGuess);
-            const regexSearch = regexGuess.title ? runSearch(regexGuess, false) : null;
+            const regexQueries = buildSearchQueries(regexGuess.title, regexGuess.artist);
+            const regexFetches = regexGuess.title ? fetchAllSites(regexQueries) : null; // bắt đầu tải ngay
 
             let aiGuess = null;
             if (geminiKey) {
@@ -491,7 +499,8 @@ chrome.action.onClicked.addListener(async (tab) => {
                             aiGuess = {
                                 title: cleanSongField(ai.title) || ai.title,
                                 artist: cleanSongField(ai.artist),
-                                altTitles: (ai.altTitles || []).map(cleanSongField).filter(Boolean)
+                                altTitles: (ai.altTitles || []).map(cleanSongField).filter(Boolean),
+                                covers: (ai.covers || []).map(cleanSongField).filter(Boolean)
                             };
                             await setCachedAi(rawTitle, aiGuess);
                         }
@@ -505,13 +514,11 @@ chrome.action.onClicked.addListener(async (tab) => {
 
             if (aiGuess && !sameSong(aiGuess, regexGuess)) {
                 search = await runSearch(aiGuess);
-            } else if (regexSearch) {
-                search = await regexSearch;
-                if (aiGuess) { search.weakArtist = false; search.guess = aiGuess; } // dùng cách viết hoa chuẩn của AI
-                if (aiGuess && search.found.status === "weak") {
-                    // AI xác nhận đúng ca sĩ → bài cùng tên của ca sĩ khác không được dùng
-                    search.found = { siteIndex: -1, report: search.found.report };
-                }
+            } else if (regexFetches && aiGuess) {
+                // AI ra cùng bài: dùng lại các trang đã tải, chọn theo ca sĩ AI xác nhận + danh sách cover
+                search = await selectFor(aiGuess, regexQueries, regexFetches, true);
+            } else if (regexFetches) {
+                search = await selectFor(regexGuess, regexQueries, regexFetches, false);
             }
         }
 
@@ -523,7 +530,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 
         const { guess, queries, found } = search;
         console.log(`⏱️ Tìm xong sau ${Date.now() - t0} ms:`, found);
-        const base = { title: guess.title, artist: guess.artist, strictArtist: !search.weakArtist, queries, queryIndex: 0, ts: Date.now() };
+        const base = { title: guess.title, artist: guess.artist, covers: guess.covers || [], strictArtist: !search.weakArtist, queries, queryIndex: 0, ts: Date.now() };
 
         let url;
         if (found.siteIndex >= 0) {

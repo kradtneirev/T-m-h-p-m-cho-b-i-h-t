@@ -293,11 +293,20 @@ function runContent({ href, links, pending }) {
     });
 
     console.log("Đúng ca sĩ (Alphaville - Forever Young)");
-    const HAC_FOREVER = `
-        <div class="song-item"><a class="song-title" href="/song/19920/forever-young/?s=1">Forever Young</a> - <a href="/artist/25946/blackpink">BLACKPINK</a></div>
-        <div class="song-item"><a class="song-title" href="/song/85452/forever-young/?s=1">Forever Young</a> - <a href="/artist/190028/thien-y-thuan">Thiện Y Thuần</a></div>
-        <div class="song-item"><a class="song-title" href="/song/16153/forever-young/?s=1">Forever young</a> - <a href="/artist/11454/one-direction">One Direction</a></div>
-        <div class="song-item"><a class="song-title" href="/song/77810/forever-young/?s=1">Forever Young</a> - <a href="/artist/67177/ava-max">Ava Max</a>, <a href="/artist/4500/david-guetta">David Guetta</a></div>`;
+    // Dựng theo đúng cấu trúc trang kết quả thật của Hợp Âm Chuẩn (xem ngày 23/12/2026):
+    // link bài → " - " → link ca sĩ, rồi link người đăng và link các phiên bản (cùng id bài)
+    const hacItem = (id, title, artists, uploader) => `<div class="song-item"><div class="song-title-row">
+        <a class="song-title" href="https://hopamchuan.com/song/${id}/forever-young/?s=1">${title}</a>
+        <span> - ${artists.map(([aid, slug, name]) => `<a href="https://hopamchuan.com/artist/${aid}/${slug}">${name}</a>`).join(" , ")}</span></div>
+        <div class="song-preview-lyric">[C]...</div>
+        <div><a href="https://hopamchuan.com/profile/v/${uploader}">${uploader}</a>, 2018</div>
+        <div><a href="https://hopamchuan.com/song/${id}/forever-young/${uploader}?s=1">${title}</a> <a href="https://hopamchuan.com/profile/v/${uploader}">(${uploader})</a></div></div>`;
+    const HAC_FOREVER = [
+        hacItem(19920, "Forever Young", [[25946, "blackpink", "BLACKPINK"]], "mittodiep"),
+        hacItem(85452, "Forever Young", [[190028, "thien-y-thuan", "Thiện Y Thuần (单依纯)"]], "hoanglanhuong1012"),
+        hacItem(16153, "Forever young", [[11454, "one-direction", "One Direction"]], "hoanghamy98"),
+        hacItem(77810, "Forever Young", [[67177, "ava-max", "Ava Max"], [4500, "david-guetta", "David Guetta"]], "dungnguyen27041996"),
+    ].join("\n");
     const UG_FOREVER = `<div class="js-store" data-content="{&quot;results&quot;:[{&quot;tab_url&quot;:&quot;https:\/\/tabs.ultimate-guitar.com\/tab\/alphaville\/forever-young-chords-17460&quot;},{&quot;tab_url&quot;:&quot;https:\/\/tabs.ultimate-guitar.com\/tab\/one-direction\/forever-young-chords-1&quot;}]}"></div>`;
     const foreverInfo = { title: "Alphaville - Forever Young (Official Video HD)", channel: "Alphaville" };
     const foreverFetch = (extra = {}) => routeFetch({ hac: q => /alphaville/i.test(q) ? HAC_EMPTY : HAC_FOREVER, ug: () => UG_FOREVER, ...extra });
@@ -314,6 +323,18 @@ function runContent({ href, links, pending }) {
         const f = foreverFetch({ gemini: { candidates: [{ content: { parts: [{ text: '{"title":"Forever Young","artist":"Alphaville","alt_titles":[]}' }] } }] } });
         const { last } = await clickFlow(f, foreverInfo, { geminiKey: "k" });
         assert.strictEqual(last, "https://tabs.ultimate-guitar.com/tab/alphaville/forever-young-chords-17460");
+    });
+    await test("đọc đúng 4 bài + ca sĩ từ trang kết quả thật của Hợp Âm Chuẩn", () => {
+        const ctx = loadSearch();
+        const c = ctx.extractCandidatesFromHtml(HAC_FOREVER, vm.runInContext("CHORD_SITES[0]", ctx), "https://hopamchuan.com/search?q=Forever%20Young");
+        assert.strictEqual(c.length, 4);
+        assert.strictEqual(JSON.stringify(c.map(x => x.artists)), JSON.stringify([["BLACKPINK"], ["Thiện Y Thuần (单依纯)"], ["One Direction"], ["Ava Max", "David Guetta"]]));
+    });
+    await test("AI cho biết One Direction đã cover → mở bản One Direction trên Hợp Âm Chuẩn", async () => {
+        const f = foreverFetch({ gemini: { candidates: [{ content: { parts: [{ text: '{"title":"Forever Young","artist":"Alphaville","alt_titles":[],"covers":["One Direction","Youth Group"]}' }] } }] } });
+        const { last, store } = await clickFlow(f, foreverInfo, { geminiKey: "k" });
+        assert.strictEqual(last, "https://hopamchuan.com/song/16153/forever-young/?s=1");
+        assert.strictEqual(JSON.stringify(store.pendingSearch.covers), '["One Direction","Youth Group"]');
     });
     await test("không có key vẫn mở bản Alphaville", async () => {
         const { last } = await clickFlow(foreverFetch(), foreverInfo, {});
