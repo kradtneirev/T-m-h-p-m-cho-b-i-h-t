@@ -10,6 +10,9 @@ const CHORD_SITES = [
         id: "hopamchuan",
         name: "Hợp Âm Chuẩn",
         host: "hopamchuan.com",
+        // Trang ưu tiên (giao diện chia cột, vừa 1 màn hình): có bài đúng tên mà trang
+        // không ghi ca sĩ thì vẫn mở luôn, chỉ bỏ qua khi ghi rõ là ca sĩ KHÁC.
+        preferred: true,
         searchUrl: q => `https://hopamchuan.com/search?q=${encodeURIComponent(q)}`,
         isSearchPage: loc => loc.pathname.startsWith("/search"),
         isSongPage: loc => /\/song\/\d+/.test(loc.pathname),
@@ -131,14 +134,32 @@ function scoreCandidateBothWays(songText, blockText, title, artist) {
 
 // ── Ca sĩ có khớp không? ──
 // candidateArtists: tên ca sĩ đọc được trên trang kết quả (có thể nhiều người: "Ava Max, David Guetta")
+// Hai từ coi là giống nếu y hệt, hoặc dài ≥ 5 chữ và chỉ lệch 1 ký tự (gõ sai: "Alphavile")
+function wordClose(a, b) {
+    if (a === b) return true;
+    if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, diff = 0;
+    while (i < a.length && j < b.length) {
+        if (a[i] === b[j]) { i++; j++; continue; }
+        if (++diff > 1) return false;
+        if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+    }
+    return diff + (a.length - i) + (b.length - j) <= 1;
+}
+
 function artistMatches(candidateArtists, artist) {
-    const want = removeAccents(artist).split(/[^a-z0-9]+/).filter(w => w.length > 1 && !["the", "ft", "feat", "and", "band"].includes(w));
+    const STOP = ["the", "ft", "feat", "and", "band"];
+    const want = removeAccents(artist).split(/[^a-z0-9]+/).filter(w => w.length > 1 && !STOP.includes(w));
     if (want.length === 0) return true;
+    const wantCompact = want.join("");
     const names = candidateArtists.flatMap(a => String(a || "").split(/,|&|\/|\bft\.?\b|\bfeat\.?\b|\bx\b/i));
     return names.some(name => {
-        const have = removeAccents(name).split(/[^a-z0-9]+/).filter(Boolean);
+        const have = removeAccents(name).split(/[^a-z0-9]+/).filter(w => w && !STOP.includes(w));
         if (have.length === 0) return false;
-        const hit = want.filter(w => have.includes(w)).length;
+        // Viết liền/viết tách khác nhau: "M-TP" ↔ "MTP", "Alpha ville" ↔ "Alphaville"
+        const haveCompact = have.join("");
+        if (wantCompact.length >= 4 && (haveCompact === wantCompact || haveCompact.includes(wantCompact) || wantCompact.includes(haveCompact) && haveCompact.length >= 4)) return true;
+        const hit = want.filter(w => have.some(h => wordClose(w, h))).length;
         // "Ngọt" ↔ "Ngọt Band", "Sơn Tùng M-TP" ↔ "Sơn Tùng" đều tính là khớp
         return hit / want.length >= 0.5 || (hit > 0 && hit / have.length >= 0.5);
     });

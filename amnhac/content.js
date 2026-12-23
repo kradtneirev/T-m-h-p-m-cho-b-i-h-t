@@ -33,10 +33,12 @@
                 // Đúng tên bài nhưng trang không ghi ca sĩ: nhớ lại, thử trang khác trước
                 pendingSearch.tentative = { href: tentative.href, siteIndex };
             }
-            if (best) {
-                console.log(`[Tìm Hợp Âm] ${site.name}: chọn "${best.text}" (điểm ${best.score.toFixed(0)})`);
+            // Hợp Âm Chuẩn: đúng tên bài mà không ghi ca sĩ thì vẫn chọn luôn
+            const pick = best || (site.preferred && tentative?.status === "unknown" ? tentative : null);
+            if (pick) {
+                console.log(`[Tìm Hợp Âm] ${site.name}: chọn "${pick.text}" (điểm ${pick.score.toFixed(0)})`);
                 await savePending({ stage: "scroll", tentative: null });
-                window.location.replace(best.href);
+                window.location.replace(pick.href);
             } else {
                 console.log(`[Tìm Hợp Âm] ${site.name} "${queries[queryIndex]}": không có bài khớp (${links.length} kết quả).`);
                 await tryNext();

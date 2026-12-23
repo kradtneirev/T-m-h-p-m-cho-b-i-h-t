@@ -31,7 +31,13 @@ function runContent({ href, links, pending }) {
         const u = new URL(href);
         const store = { pendingSearch: pending };
         const result = { replaced: null, store, toast: false };
-        const anchors = links.map(l => ({ href: l.href, textContent: l.text, parentElement: { textContent: l.text + " " + (l.block || "") } }));
+        const anchors = links.map(l => {
+            const a = { href: l.href, textContent: l.text };
+            // l.artistLinks: [{ href, text }] → link ca sĩ nằm cùng khối với link bài
+            const artistAnchors = (l.artistLinks || []).map(x => ({ href: x.href, textContent: x.text }));
+            a.parentElement = { textContent: l.text + " " + (l.block || ""), parentElement: null, querySelectorAll: () => [a, ...artistAnchors] };
+            return a;
+        });
         const done = () => resolve(result);
         const ctx = {
             console: { log() {}, warn() {} }, Date, URL,
@@ -323,7 +329,7 @@ function runContent({ href, links, pending }) {
     });
     await test("trang tab dò (content.js) cũng bỏ bản khác ca sĩ", async () => {
         const r = await runContent({ href: "https://hopamchuan.com/search?q=x", pending: { title: "Forever Young", artist: "Alphaville", queries: ["Forever Young Alphaville", "Forever Young", "Alphaville"], queryIndex: 1, siteIndex: 0, tried: [], stage: "search", ts: Date.now() },
-            links: [{ href: "https://hopamchuan.com/song/19920/forever-young/?s=1", text: "Forever Young", block: "BLACKPINK" }] });
+            links: [{ href: "https://hopamchuan.com/song/19920/forever-young/?s=1", text: "Forever Young", artistLinks: [{ href: "https://hopamchuan.com/artist/25946/blackpink", text: "BLACKPINK" }] }] });
         assert.strictEqual(r.replaced, "https://hopamchuan.com/search?q=Alphaville");
     });
 
@@ -349,6 +355,34 @@ function runContent({ href, links, pending }) {
         const f2 = foreverFetch({ gemini: g });
         await clickFlow(f2, foreverInfo, { geminiKey: "k" }, session);
         assert(!f2.log.some(u => u.includes("generativelanguage")));
+    });
+
+    console.log("Ưu tiên Hợp Âm Chuẩn");
+    const UG_HEAVEN = `<div class="js-store" data-content="{&quot;r&quot;:[{&quot;tab_url&quot;:&quot;https:\/\/tabs.ultimate-guitar.com\/tab\/bryan-adams\/heaven-chords-1&quot;}]}"></div>`;
+    const heavenAi = { candidates: [{ content: { parts: [{ text: '{"title":"Heaven","artist":"Bryan Adams","alt_titles":[]}' }] } }] };
+    const heavenInfo = { title: "Bryan Adams - Heaven (Official Music Video)", channel: "" };
+    await test("Hợp Âm Chuẩn có bài đúng tên nhưng không ghi ca sĩ → vẫn mở Hợp Âm Chuẩn, không sang Ultimate Guitar", async () => {
+        const f = routeFetch({ hac: () => `<div><a href="/song/4525/heaven/">Heaven</a></div>`, ug: () => UG_HEAVEN, gemini: heavenAi });
+        const { last } = await clickFlow(f, heavenInfo, { geminiKey: "k" });
+        assert.strictEqual(last, "https://hopamchuan.com/song/4525/heaven/");
+    });
+    await test("ca sĩ viết khác (không dấu, M-TP ↔ MTP, gõ sai 1 chữ) vẫn mở Hợp Âm Chuẩn", async () => {
+        const hac = `<div><a href="/song/1/noi-nay-co-anh/">Nơi Này Có Anh</a> - <a href="/artist/9/son-tung-m-tp">Sơn Tùng M-TP</a></div>`;
+        const ug = `<div class="js-store" data-content="{&quot;r&quot;:[{&quot;tab_url&quot;:&quot;https:\/\/tabs.ultimate-guitar.com\/tab\/son-tung-mtp\/noi-nay-co-anh-chords-1&quot;}]}"></div>`;
+        const ai = { candidates: [{ content: { parts: [{ text: '{"title":"Noi Nay Co Anh","artist":"Son Tung MTP","alt_titles":[]}' }] } }] };
+        const { last } = await clickFlow(routeFetch({ hac: () => hac, ug: () => ug, gemini: ai }), { title: "NƠI NÀY CÓ ANH | OFFICIAL MUSIC VIDEO | SƠN TÙNG M-TP", channel: "" }, { geminiKey: "k" });
+        assert.strictEqual(last, "https://hopamchuan.com/song/1/noi-nay-co-anh/");
+        assert(S.artistMatches(["Alphavile"], "Alphaville"));
+    });
+    await test("Hợp Âm Chuẩn đúng ca sĩ thì mở luôn dù trang khác điểm cao hơn", async () => {
+        const f = routeFetch({ hac: () => `<div><a href="/song/4525/heaven-live/">Heaven (Live)</a> - <a href="/artist/1/bryan-adams">Bryan Adams</a></div>`, ug: () => UG_HEAVEN, gemini: heavenAi });
+        const { last } = await clickFlow(f, heavenInfo, { geminiKey: "k" });
+        assert.strictEqual(last, "https://hopamchuan.com/song/4525/heaven-live/");
+    });
+    await test("trang tab dò: Hợp Âm Chuẩn không ghi ca sĩ → chọn luôn", async () => {
+        const r = await runContent({ href: "https://hopamchuan.com/search?q=x", pending: { title: "Heaven", artist: "Bryan Adams", queries: ["Heaven Bryan Adams"], queryIndex: 0, siteIndex: 0, tried: [], stage: "search", ts: Date.now() },
+            links: [{ href: "https://hopamchuan.com/song/4525/heaven/", text: "Heaven" }] });
+        assert.strictEqual(r.replaced, "https://hopamchuan.com/song/4525/heaven/");
     });
 
     console.log(process.exitCode ? "\nCÓ TEST LỖI" : `\nTất cả ${passed} test đều qua`);

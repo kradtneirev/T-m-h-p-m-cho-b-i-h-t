@@ -120,6 +120,8 @@ async function fastSearch(title, artist, queries, opts = {}) {
         const r = await jobs[i];
         report.push({ siteIndex: i, failed: r.failed, errors: r.errors });
         if (r.best) return { siteIndex: i, ...r.best, report };
+        // Trang ưu tiên (Hợp Âm Chuẩn): đúng tên bài, trang không ghi ca sĩ → vẫn mở luôn
+        if (CHORD_SITES[i].preferred && r.tentative?.status === "unknown") return { siteIndex: i, ...r.tentative, report };
         if (r.tentative && (!fallback || rank[r.tentative.status] > rank[fallback.status])) fallback = { siteIndex: i, ...r.tentative };
     }
     if (fallback) return { ...fallback, report };
