@@ -1,12 +1,12 @@
 // ========================================================
 // Chạy trên các trang hợp âm trong CHORD_SITES (sites.js nạp trước file này).
 // Trạng thái tìm kiếm được background.js lưu ở chrome.storage.local.pendingSearch:
-//   { title, artist, query, siteIndex, tried: [], stage: "search" | "scroll" | "done", ts }
+//   { title, artist, queries: [], queryIndex, siteIndex, tried: [], stage: "search" | "scroll" | "done", ts }
 // ========================================================
 (async () => {
     const SEARCH_TIMEOUT_MS = 90 * 1000; // Quá 90 giây thì coi như lượt tìm cũ, bỏ qua
     const POLL_MS = 500;
-    const MAX_POLLS = 16;                // ~8 giây chờ kết quả trên mỗi trang
+    const MAX_POLLS = 12;                // ~6 giây chờ kết quả trên mỗi lần tìm
 
     const siteIndex = findSiteByHost(window.location.hostname);
     if (siteIndex < 0) return;
@@ -14,6 +14,8 @@
 
     const { pendingSearch } = await chrome.storage.local.get("pendingSearch");
     if (!pendingSearch || Date.now() - pendingSearch.ts > SEARCH_TIMEOUT_MS) return;
+    const queries = pendingSearch.queries?.length ? pendingSearch.queries : [pendingSearch.title];
+    const queryIndex = pendingSearch.queryIndex || 0;
 
     const savePending = (patch) => chrome.storage.local.set({ pendingSearch: { ...pendingSearch, ...patch, ts: Date.now() } });
 
@@ -32,8 +34,8 @@
                 await savePending({ stage: "scroll" });
                 window.location.replace(best.href);
             } else {
-                console.log(`[Tìm Hợp Âm] ${site.name}: không có bài khớp (${links.length} kết quả).`);
-                await goToNextSite();
+                console.log(`[Tìm Hợp Âm] ${site.name} "${queries[queryIndex]}": không có bài khớp (${links.length} kết quả).`);
+                await tryNext();
             }
         }, POLL_MS);
         return;
@@ -54,12 +56,18 @@
     }
 
     // ────────────────────────────────────────────────────────
-    async function goToNextSite() {
+    // Thử cách tìm kế tiếp trên trang này; hết cách thì sang trang kế tiếp
+    async function tryNext() {
+        if (queryIndex + 1 < queries.length) {
+            await savePending({ queryIndex: queryIndex + 1, stage: "search" });
+            window.location.replace(site.searchUrl(queries[queryIndex + 1]));
+            return;
+        }
         const tried = [...(pendingSearch.tried || []), siteIndex];
         const next = CHORD_SITES.findIndex((s, i) => !tried.includes(i));
         if (next >= 0) {
-            await savePending({ siteIndex: next, tried, stage: "search" });
-            window.location.replace(CHORD_SITES[next].searchUrl(pendingSearch.query));
+            await savePending({ siteIndex: next, queryIndex: 0, tried, stage: "search" });
+            window.location.replace(CHORD_SITES[next].searchUrl(queries[0]));
             return;
         }
         // Hết trang: quay về kết quả tìm kiếm của trang đầu tiên để người dùng tự chọn
@@ -67,8 +75,8 @@
             await chrome.storage.local.remove("pendingSearch");
             showToast(`Không tìm thấy bài khớp với "${pendingSearch.title}".`);
         } else {
-            await savePending({ siteIndex: 0, tried, stage: "done" });
-            window.location.replace(CHORD_SITES[0].searchUrl(pendingSearch.query));
+            await savePending({ siteIndex: 0, queryIndex: 0, tried, stage: "done" });
+            window.location.replace(CHORD_SITES[0].searchUrl(queries[0]));
         }
     }
 
@@ -90,7 +98,7 @@
         for (const a of links) {
             const text = (a.textContent || "").trim();
             const block = (a.parentElement || a).textContent || "";
-            const score = scoreCandidate(text, block, title, artist);
+            const score = scoreCandidateBothWays(text, block, title, artist);
             if (!best || score > best.score) best = { href: a.href, text, score };
         }
         return best && best.score >= MIN_MATCH_SCORE ? best : null;

@@ -88,6 +88,23 @@ function scoreCandidate(songText, blockText, title, artist) {
 
 const MIN_MATCH_SCORE = 40;
 
+// Các cách tìm, thử lần lượt trên mỗi trang:
+// "bài + ca sĩ" → "chỉ tên bài" → "chỉ tên ca sĩ" (trang liệt kê bài của ca sĩ, rồi chọn bài khớp)
+function buildSearchQueries(title, artist) {
+    const t = (title || "").trim();
+    const a = (artist || "").trim();
+    const list = a ? [`${t} ${a}`, t, a] : [t];
+    return [...new Set(list.filter(Boolean))];
+}
+
+// Chấm điểm có tính cả trường hợp tách nhầm thứ tự "Ca sĩ - Bài" / "Bài - Ca sĩ"
+function scoreCandidateBothWays(songText, blockText, title, artist) {
+    const normal = scoreCandidate(songText, blockText, title, artist);
+    if (!artist) return normal;
+    const swapped = scoreCandidate(songText, blockText, artist, title) - 20;
+    return Math.max(normal, swapped);
+}
+
 if (typeof module !== "undefined") {
-    module.exports = { CHORD_SITES, findSiteByHost, removeAccents, scoreCandidate, MIN_MATCH_SCORE };
+    module.exports = { CHORD_SITES, findSiteByHost, removeAccents, scoreCandidate, scoreCandidateBothWays, buildSearchQueries, MIN_MATCH_SCORE };
 }

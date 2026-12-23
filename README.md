@@ -42,3 +42,6 @@ Nhập các từ khóa nhận diện trên YouTube (phân cách bằng dấu ph�
 Nhập tên bài hát và ca sĩ chuẩn mà bạn muốn tìm kiếm.
 
 Nhấn Thêm ngoại lệ.
+
+🧪 Chạy test
+Cần Node 18+: node tests/run-tests.js (giả lập Chrome, không cần mở trình duyệt).

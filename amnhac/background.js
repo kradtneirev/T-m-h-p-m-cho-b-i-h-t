@@ -204,6 +204,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true; // trả lời bất đồng bộ
 });
 
+// ── Bỏ phần "rác" hay gặp trong tiêu đề YouTube ──
+// VD: "Bryan Adams - Heaven (Official Music Video)" → "Bryan Adams - Heaven"
+const TITLE_NOISE = /\b(official\s+(music\s+video|video|audio|mv|lyrics?\s+video|visuali[sz]er)|music\s+video|lyrics?\s+video|lyrics?|visuali[sz]er|m\/v|mv|official|audio|4k|hd|1080p|720p|remaster(ed)?(\s+\d{4})?|video\s+clip)\b/gi;
+
+function stripTitleNoise(str) {
+    if (!str) return "";
+    return str
+        .replace(/[–—]/g, "-")                                   // gạch dài → gạch thường
+        .replace(/[\(\[][^\)\]]*[\)\]]/g, " ")             // (Official Video), [Lyrics]...
+        .replace(/\s+(ft\.?|feat\.?|featuring)\s+[^-|]*/gi, " ") // "ft. Ludacris" (tới dấu - hoặc |)
+        .replace(/\s*-\s*topic\s*$/i, "")                       // kênh "Ca sĩ - Topic"
+        .replace(TITLE_NOISE, " ")
+        .replace(/\s+-\s+(?=-|\||$)/g, " ")                     // dấu - bị bỏ trống ở cuối
+        .replace(/\s*-\s*$/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+// Làm sạch tên bài/ca sĩ (cả kết quả AI lẫn Regex)
+function cleanSongField(str) {
+    return stripTitleNoise(str || "").replace(/^[\s|:"'\u201C\u201D-]+|[\s|:"'\u201C\u201D-]+$/g, "").trim();
+}
+
 // ── Regex: Dự phòng ──
 function extractByRegex(rawTitle) {
     if (!rawTitle) return { title: "", artist: null, confident: false };
@@ -246,7 +269,9 @@ function extractByRegex(rawTitle) {
     }
 
     const wordCount = str => str.trim().split(/\s+/).length;
-    const isShow = str => /\b(concert|live|show|playlist|xhtdrlx)\b|^[A-Z0-9]{4,}$/i.test(str);
+    // Mã chương trình viết hoa có số (VD: "EP01", "XHTDRLX2"). Trước đây cờ /i làm mọi từ ≥4 chữ
+    // như "Heaven", "Xanh" bị coi là tên show → lấy nhầm tên ca sĩ làm tên bài.
+    const isShow = str => /\b(concert|live|show|playlist|xhtdrlx)\b/i.test(str) || /^(?=.*\d)[A-Z0-9]{4,}$/.test(str.trim());
     const hasArtist = str => /minzy|văn mai hương|uyên linh|hứa kim tuyền|ngọt|đức phúc|erik|tóc tiên/i.test(str.toLowerCase());
 
     let t = rawTitle.replace(/[｜‖]/g, "|").replace(/[\(\[].*?[\)\]]/g, " ").trim();
@@ -254,9 +279,18 @@ function extractByRegex(rawTitle) {
     t = t.replace(/\s+tại\s+(xhtdrlx|xuân\s*hạ\s*thu\s*đông).*$/i, "");
     t = t.replace(/\s+(?:st\.?|sáng\s*tác)\s+.*$/i, "");
 
+    t = stripTitleNoise(t);
+
     let parts = [];
-    if (t.includes("|")) parts = t.split("|").map(p => p.trim()).filter(Boolean);
-    else if (/\s+-\s+/.test(t)) parts = t.split(/\s+-\s+/).map(p => p.trim()).filter(Boolean);
+    const pipeParts = t.split("|").map(p => p.trim()).filter(Boolean);
+    if (pipeParts.length && /\s+-\s+/.test(pipeParts[0])) {
+        // "Ca sĩ - Bài | Kênh/Lyrics": phần sau dấu | thường là tên kênh → bỏ
+        parts = pipeParts[0].split(/\s+-\s+/).map(p => p.trim()).filter(Boolean);
+    } else if (pipeParts.length >= 2) {
+        parts = pipeParts;
+    }
+    if (parts.length === 1) t = parts[0];
+    if (pipeParts.length === 1) t = pipeParts[0];
 
     if (parts.length >= 2) {
         let p0 = parts[0], p1 = parts[parts.length - 1];
@@ -374,8 +408,8 @@ chrome.action.onClicked.addListener(async (tab) => {
                 const ai = await extractByGemini(rawTitle, geminiKey, geminiModel);
                 console.log("✅ BƯỚC 4: Kết quả Gemini trả về:", ai);
                 if (ai.title) {
-                    title = ai.title;
-                    artist = ai.artist || "";
+                    title = cleanSongField(ai.title) || ai.title;
+                    artist = cleanSongField(ai.artist);
                 }
                 await clearAiError();
             } catch (e) {
@@ -388,8 +422,8 @@ chrome.action.onClicked.addListener(async (tab) => {
         if (!title) {
             console.log("⚙️ Đang chạy dự phòng bằng Regex...");
             const regexResult = extractByRegex(rawTitle);
-            title = regexResult.title;
-            artist = regexResult.artist || "";
+            title = cleanSongField(regexResult.title);
+            artist = cleanSongField(regexResult.artist);
             console.log("⚙️ Kết quả Regex:", regexResult);
         }
 
@@ -398,13 +432,14 @@ chrome.action.onClicked.addListener(async (tab) => {
             return;
         }
 
-        const query = artist ? `${title} ${artist}` : title;
-        // content.js đọc trạng thái này để chọn bài, và chuyển sang trang kế tiếp nếu không thấy
+        const queries = buildSearchQueries(title, artist);
+        // content.js đọc trạng thái này: thử lần lượt từng cách tìm trên mỗi trang,
+        // hết cách mới chuyển sang trang kế tiếp
         await chrome.storage.local.set({
-            pendingSearch: { title, artist, query, siteIndex: 0, tried: [], stage: "search", ts: Date.now() }
+            pendingSearch: { title, artist, queries, queryIndex: 0, siteIndex: 0, tried: [], stage: "search", ts: Date.now() }
         });
 
-        const url = CHORD_SITES[0].searchUrl(query);
+        const url = CHORD_SITES[0].searchUrl(queries[0]);
         console.log("🚀 BƯỚC 6: Chuẩn bị mở link:", url);
         await openOnScreen1(url);
 
