@@ -8,7 +8,7 @@ Cơ chế dự phòng (Fallback): Tự động chuyển sang Regex nếu API l�
 
 Customizable: Tự thêm luật ngoại lệ (Exceptions) cho các bài hát đặc thù mà không cần sửa code.
 
-Tìm nhiều trang: Tìm lần lượt trên Hợp Âm Chuẩn → Hợp Âm Việt → Ultimate Guitar. Trang trước không có bài khớp thì tự chuyển sang trang sau; không trang nào có thì quay về kết quả tìm kiếm của Hợp Âm Chuẩn để bạn tự chọn.
+Tìm nhiều trang cùng lúc: Tải ngầm kết quả của Hợp Âm Chuẩn, Hợp Âm Việt, Ultimate Guitar song song rồi mở thẳng trang bài hát (ưu tiên Hợp Âm Chuẩn). Trang nào không đọc được thì mới mở tab dò như cũ.
 
 Smart Scrolling: Tự động cuộn trang web Hợp Âm Chuẩn xuống đúng vị trí phần lời và hợp âm để bạn cầm đàn là chơi ngay.
 

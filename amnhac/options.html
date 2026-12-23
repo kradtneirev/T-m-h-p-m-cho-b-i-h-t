@@ -43,10 +43,10 @@
     <div class="flow">
       <div class="flow-title">Luồng xử lý khi bấm extension</div>
       <div class="step"><span class="step-num">1.</span> Trúng <strong>ngoại lệ</strong> bạn tự thêm? <span class="yes">YES</span> <span class="arrow">→</span> Dùng luôn</div>
-      <div class="step" style="margin-top:6px"><span class="step-num">2.</span> Có key? <span class="arrow">→</span> Gọi <span class="tag tag-ai">Gemini AI</span> tách tên bài + ca sĩ</div>
+      <div class="step" style="margin-top:6px"><span class="step-num">2.</span> Có key? <span class="arrow">→</span> <span class="tag tag-ai">Gemini AI</span> nhận ra bài + ca sĩ gốc (kể cả tiêu đề có tên phim)</div>
       <div class="step" style="margin-top:6px"><span class="step-num">3.</span> Không có key hoặc AI lỗi <span class="arrow">→</span> Dùng <span class="tag tag-regex">Regex</span> <span class="tag tag-free">miễn phí</span></div>
-      <div class="step" style="margin-top:6px"><span class="step-num">4.</span> Tìm lần lượt: Hợp Âm Chuẩn <span class="arrow">→</span> Hợp Âm Việt <span class="arrow">→</span> Ultimate Guitar</div>
-      <div class="step"><span class="step-num">  </span> Trang trước không có bài khớp thì tự chuyển sang trang sau</div>
+      <div class="step" style="margin-top:6px"><span class="step-num">4.</span> Tìm ngầm <strong>cùng lúc</strong> trên Hợp Âm Chuẩn, Hợp Âm Việt, Ultimate Guitar</div>
+      <div class="step"><span class="step-num">  </span> Mở thẳng trang bài hát, ưu tiên Hợp Âm Chuẩn nếu có</div>
     </div>
 
     <label for="apiKey">Google Gemini API Key</label>

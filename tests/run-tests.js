@@ -170,5 +170,114 @@ function runContent({ href, links, pending }) {
         await assert.rejects(ctx.extractByGemini("x", "k"), /429/);
     });
 
+    console.log("Tìm nhanh song song (tải ngầm trang kết quả)");
+    await test("Project Hail Mary - Sign Of The Times: Regex vẫn có cách tìm 'chỉ tên bài'", () => {
+        const r = parse("Project Hail Mary - Sign Of The Times");
+        assert.strictEqual(r.title, "sign of the times");
+        const qs = S.buildSearchQueries(r.title, r.artist);
+        assert(qs.includes("sign of the times"));
+    });
+    const HAC_HTML = `<div class="song-item"><a class="song-title" href="/song/10220/sign-of-the-times/?s=1">Sign Of The Times</a>
+        <span class="author">Harry Styles</span></div>
+        <div class="song-item"><a class="song-title" href="/song/10220/sign-of-the-times/Krxstinang?s=1">Sign Of The Times</a></div>
+        <aside><a href="/song/1/em-cua-ngay-hom-qua/">Em Của Ngày Hôm Qua</a></aside>`;
+    const HAC_EMPTY = `<h3>Không tìm thấy kết quả bạn mong muốn?</h3><aside><a href="/song/1/em-cua-ngay-hom-qua/">Em Của Ngày Hôm Qua</a></aside>`;
+    const UG_HTML = `<div class="js-store" data-content="{&quot;store&quot;:{&quot;page&quot;:{&quot;data&quot;:{&quot;results&quot;:[{&quot;song_name&quot;:&quot;Sign Of The Times&quot;,&quot;tab_url&quot;:&quot;https:\/\/tabs.ultimate-guitar.com\/tab\/harry-styles\/sign-of-the-times-chords-1960339&quot;},{&quot;tab_url&quot;:&quot;https:\/\/tabs.ultimate-guitar.com\/tab\/harry-styles\/sign-of-the-times-tabs-1&quot;}]}}}}"></div>`;
+
+    function loadSearch(fetchImpl) {
+        const ctx = { fetch: fetchImpl, AbortController, setTimeout, clearTimeout, URL, console };
+        vm.createContext(ctx);
+        vm.runInContext(read("sites.js") + "\n" + read("search.js"), ctx);
+        return ctx;
+    }
+    await test("đọc link bài từ HTML Hợp Âm Chuẩn, gộp các bản của cùng 1 bài", () => {
+        const ctx = loadSearch();
+        const c = ctx.extractCandidatesFromHtml(HAC_HTML, vm.runInContext("CHORD_SITES[0]", ctx), "https://hopamchuan.com/search?q=x");
+        assert.strictEqual(c.length, 2);
+        assert.strictEqual(c[0].href, "https://hopamchuan.com/song/10220/sign-of-the-times/?s=1");
+        assert(/Harry Styles/.test(c[0].block));
+    });
+    await test("đọc link chords từ dữ liệu JSON của Ultimate Guitar", () => {
+        const ctx = loadSearch();
+        const c = ctx.extractCandidatesFromHtml(UG_HTML, vm.runInContext("CHORD_SITES[2]", ctx), "https://www.ultimate-guitar.com/search.php");
+        assert.strictEqual(c.length, 1);
+        assert.strictEqual(c[0].href, "https://tabs.ultimate-guitar.com/tab/harry-styles/sign-of-the-times-chords-1960339");
+        assert.strictEqual(c[0].text, "sign of the times");
+    });
+    function routeFetch({ hac = q => /project/i.test(q) || /harry styles/i.test(q) && !/sign/i.test(q) ? HAC_EMPTY : HAC_HTML, hacStatus = 200, ugDelay = 0, gemini } = {}) {
+        const log = [];
+        const fn = async (url, opts = {}) => {
+            log.push(url);
+            const u = new URL(url);
+            const q = u.searchParams.get("q") || u.searchParams.get("song") || u.searchParams.get("value") || "";
+            const respond = (status, text) => ({ ok: status === 200, status, statusText: "", text: async () => text, json: async () => JSON.parse(text) });
+            if (u.hostname.includes("generativelanguage")) return respond(200, JSON.stringify(gemini));
+            if (u.hostname.includes("hopamchuan")) return respond(hacStatus, hac(q));
+            if (u.hostname.includes("ultimate-guitar")) { await new Promise(r => setTimeout(r, ugDelay)); return respond(200, UG_HTML); }
+            return respond(200, "<html></html>");
+        };
+        fn.log = log;
+        return fn;
+    }
+    await test("Hợp Âm Chuẩn có bài → trả về ngay, không đợi trang chậm hơn", async () => {
+        const ctx = loadSearch(routeFetch({ ugDelay: 3000 }));
+        const qs = S.buildSearchQueries("Sign Of The Times", "Project Hail Mary");
+        const t0 = Date.now();
+        const r = await ctx.fastSearch("Sign Of The Times", "Project Hail Mary", qs);
+        assert.strictEqual(r.siteIndex, 0);
+        assert.strictEqual(r.href, "https://hopamchuan.com/song/10220/sign-of-the-times/?s=1");
+        assert(Date.now() - t0 < 1000, "phải xong trước khi Ultimate Guitar trả lời");
+    });
+    await test("Hợp Âm Chuẩn không có → lấy bài từ trang sau", async () => {
+        const ctx = loadSearch(routeFetch({ hac: () => HAC_EMPTY }));
+        const r = await ctx.fastSearch("Sign Of The Times", "Harry Styles", S.buildSearchQueries("Sign Of The Times", "Harry Styles"));
+        assert.strictEqual(r.siteIndex, 2);
+        assert(/sign-of-the-times-chords/.test(r.href));
+    });
+
+    // Chạy cả luồng bấm icon với chrome giả
+    async function clickFlow(fetchImpl, info, storageData) {
+        const store = { ...storageData };
+        const opened = [];
+        const chrome = {
+            action: { onClicked: { addListener: f => chrome._click = f }, setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
+            runtime: { onMessage: { addListener() {} } },
+            scripting: { executeScript: async () => [{ result: info }] },
+            storage: { local: { get: async () => ({ ...store }), set: async o => Object.assign(store, o), remove: async k => { [].concat(k).forEach(x => delete store[x]); } } },
+            system: { display: { getInfo: async () => [{ bounds: { left: 0, top: 0, width: 1920, height: 1080 } }] } },
+            windows: { getAll: async () => [{ id: 1, left: 0, tabs: [] }], update: async () => {}, create: async o => opened.push(o.url) },
+            tabs: { create: async o => opened.push(o.url), update: async (id, o) => opened.push(o.url) },
+        };
+        const ctx = { chrome, fetch: fetchImpl, console: { log() {}, warn() {}, error: console.error }, AbortController, setTimeout, clearTimeout, URL };
+        ctx.importScripts = (...fs) => fs.forEach(f => vm.runInContext(read(f), ctx));
+        vm.createContext(ctx);
+        vm.runInContext(read("background.js"), ctx);
+        await chrome._click({ id: 7, url: "https://www.youtube.com/watch?v=x" });
+        return { opened, store };
+    }
+    const info = { title: "Project Hail Mary - Sign Of The Times", channel: "Amazon MGM Studios" };
+    await test("AI nhận ra bài của Harry Styles → mở thẳng trang bài trên Hợp Âm Chuẩn", async () => {
+        const f = routeFetch({ gemini: { candidates: [{ content: { parts: [{ text: '{"title":"Sign of the Times","artist":"Harry Styles","alt_titles":[]}' }] } }] } });
+        const { opened, store } = await clickFlow(f, info, { geminiKey: "AIzaTEST" });
+        assert.strictEqual(opened[0], "https://hopamchuan.com/song/10220/sign-of-the-times/?s=1");
+        assert.strictEqual(store.pendingSearch.stage, "scroll");
+        const geminiBody = f.log.find(u => u.includes("generativelanguage"));
+        assert(geminiBody, "phải gọi AI");
+    });
+    await test("không có key → Regex + tìm song song vẫn mở thẳng bài", async () => {
+        const { opened } = await clickFlow(routeFetch(), info, {});
+        assert.strictEqual(opened[0], "https://hopamchuan.com/song/10220/sign-of-the-times/?s=1");
+    });
+    await test("Hợp Âm Chuẩn chặn tải ngầm → quay về cách mở tab dò như cũ", async () => {
+        const { opened, store } = await clickFlow(routeFetch({ hacStatus: 403, hac: () => "" }), { title: "Ngọt - Xanh", channel: "" }, {});
+        assert(opened[0].startsWith("https://hopamchuan.com/search?q="));
+        assert.strictEqual(store.pendingSearch.stage, "search");
+        assert.strictEqual(store.pendingSearch.siteIndex, 0);
+    });
+    await test("prompt gửi AI có tên kênh và quy tắc tên phim", () => {
+        const p = bg.buildGeminiPrompt("Project Hail Mary - Sign Of The Times", "Amazon MGM Studios");
+        assert(p.includes("Amazon MGM Studios")); assert(p.includes("tên phim"));
+    });
+
     console.log(process.exitCode ? "\nCÓ TEST LỖI" : `\nTất cả ${passed} test đều qua`);
 })();

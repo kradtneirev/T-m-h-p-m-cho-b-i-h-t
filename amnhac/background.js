@@ -1,32 +1,43 @@
 // Danh sách trang hợp âm + hàm chấm điểm dùng chung
-importScripts("sites.js");
+importScripts("sites.js", "search.js");
 
-// ── Lấy title thô từ tab ──
-function getRawTitle() {
-    if (window.location.hostname.includes("youtube.com")) {
-        return document.title
-            .replace(/^\(\d+\)\s+/, "")
-            .replace(/\s*-\s*youtube$/i, "");
-    } else if (window.location.hostname.includes("spotify.com")) {
-        // Lấy chính xác tên bài hát và ca sĩ đang phát trên thanh Player của Spotify
-        const titleEl = document.querySelector('[data-testid="context-item-info-title"]');
-        const artistEl = document.querySelector('[data-testid="context-item-info-subtitles"]');
-        
-        if (titleEl) {
-            let text = titleEl.innerText;
-            if (artistEl) {
-                text += " - " + artistEl.innerText; // Ghép lại thành chuẩn "Bài hát - Ca sĩ"
+// ── Lấy title thô + tên kênh từ tab (chạy trong trang YouTube/Spotify) ──
+function getVideoInfo() {
+    // Hàm này được chrome.scripting chép vào trang, nên hàm phụ phải nằm bên trong
+    function getRawTitle() {
+        if (window.location.hostname.includes("youtube.com")) {
+            return document.title
+                .replace(/^\(\d+\)\s+/, "")
+                .replace(/\s*-\s*youtube$/i, "");
+        } else if (window.location.hostname.includes("spotify.com")) {
+            // Lấy chính xác tên bài hát và ca sĩ đang phát trên thanh Player của Spotify
+            const titleEl = document.querySelector('[data-testid="context-item-info-title"]');
+            const artistEl = document.querySelector('[data-testid="context-item-info-subtitles"]');
+            
+            if (titleEl) {
+                let text = titleEl.innerText;
+                if (artistEl) {
+                    text += " - " + artistEl.innerText; // Ghép lại thành chuẩn "Bài hát - Ca sĩ"
+                }
+                return text;
             }
-            return text;
+            
+            // Dự phòng nếu không thấy thanh Player: Lấy từ tiêu đề web
+            let t = document.title;
+            t = t.replace(/\s*-\s*song(?:\s*and\s*lyrics)?\s*by\s*/i, " - ");
+            t = t.replace(/\s*\|\s*spotify$/i, "");
+            return t;
         }
-        
-        // Dự phòng nếu không thấy thanh Player: Lấy từ tiêu đề web
-        let t = document.title;
-        t = t.replace(/\s*-\s*song(?:\s*and\s*lyrics)?\s*by\s*/i, " - ");
-        t = t.replace(/\s*\|\s*spotify$/i, "");
-        return t;
+        return document.title;
     }
-    return document.title;
+
+    const title = getRawTitle();
+    let channel = "";
+    if (window.location.hostname.includes("youtube.com")) {
+        const el = document.querySelector("ytd-watch-metadata #owner #channel-name a, #owner #channel-name a, #upload-info #channel-name a");
+        channel = el ? el.textContent.trim() : "";
+    }
+    return { title, channel };
 }
 
 // ── HÀM KIỂM TRA NGOẠI LỆ (LOCAL + HARDCODE) ──
@@ -68,16 +79,22 @@ class GeminiError extends Error {
     }
 }
 
-function buildGeminiPrompt(rawTitle) {
-    return `Từ tiêu đề YouTube/Spotify sau, trích xuất tên bài hát và nghệ sĩ.
-Trả về JSON thuần túy dạng {"title": "tên bài hát", "artist": "tên nghệ sĩ"}.
-Nếu không rõ nghệ sĩ thì để "artist": "". Nếu là mashup/liên khúc thì giữ nguyên tên mashup.
+function buildGeminiPrompt(rawTitle, channel = "") {
+    return `Bạn nhận tiêu đề một video YouTube hoặc bài trên Spotify. Hãy xác định BÀI HÁT thật đang phát để tìm hợp âm.
+Quy tắc:
+- Bỏ các phần thừa: Official Music Video, MV, Lyrics, Audio, Live, Cover, Karaoke, 4K, tên kênh, hashtag...
+- Tiêu đề có thể chứa tên phim, series, game, chương trình hoặc concert (VD: "Project Hail Mary - Sign Of The Times"). Đó KHÔNG phải ca sĩ. Hãy dùng hiểu biết của bạn để đưa ra ca sĩ gốc của bài (VD: Harry Styles).
+- Bản cover: "artist" là ca sĩ gốc nếu bạn biết chắc, nếu không thì là người hát trong video.
+- Tên kênh có thể là ca sĩ, hãng đĩa hoặc người đăng lại; chỉ dùng khi hợp lý.
+- Mashup/liên khúc: giữ nguyên tên mashup.
+- "alt_titles": tối đa 2 tên khác hay dùng của bài (tên tiếng Anh/tiếng Việt, tên viết khác). Không có thì để [].
+Chỉ trả về JSON: {"title": "tên bài", "artist": "ca sĩ gốc hoặc \"\"", "alt_titles": []}
 
-Input: ${JSON.stringify(rawTitle)}`;
+Tiêu đề: ${JSON.stringify(rawTitle)}${channel ? `\nTên kênh: ${JSON.stringify(channel)}` : ""}`;
 }
 
 // Gửi 1 request tới 1 model. withThinking=false dùng khi model không nhận thinkingConfig.
-async function callGeminiModel(model, rawTitle, apiKey, withThinking = true) {
+async function callGeminiModel(model, rawTitle, apiKey, withThinking = true, channel = "") {
     const generationConfig = {
         // Model Gemini 3.x có "suy nghĩ"; token suy nghĩ tính chung vào maxOutputTokens,
         // nên để giới hạn rộng và giảm mức suy nghĩ xuống thấp nhất cho nhanh.
@@ -94,7 +111,7 @@ async function callGeminiModel(model, rawTitle, apiKey, withThinking = true) {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
             body: JSON.stringify({
-                contents: [{ role: "user", parts: [{ text: buildGeminiPrompt(rawTitle) }] }],
+                contents: [{ role: "user", parts: [{ text: buildGeminiPrompt(rawTitle, channel) }] }],
                 generationConfig
             }),
             signal: controller.signal
@@ -117,7 +134,7 @@ async function callGeminiModel(model, rawTitle, apiKey, withThinking = true) {
         }
         if (s === 400 && withThinking && /think/i.test(apiMsg)) {
             // Model không hỗ trợ mức suy nghĩ "minimal" → gọi lại không kèm thinkingConfig
-            return callGeminiModel(model, rawTitle, apiKey, false);
+            return callGeminiModel(model, rawTitle, apiKey, false, channel);
         }
         if (s === 401 || s === 403) {
             throw new GeminiError(`Key bị từ chối (${s}): ${apiMsg}. Kiểm tra key hoặc bật Gemini API cho project.`, { status: s, fatal: true });
@@ -153,18 +170,19 @@ function parseGeminiJson(text, model = "Gemini") {
     if (Array.isArray(obj)) obj = obj[0] || {};
     return {
         title: typeof obj.title === "string" ? obj.title.trim() : "",
-        artist: typeof obj.artist === "string" ? obj.artist.trim() : ""
+        artist: typeof obj.artist === "string" ? obj.artist.trim() : "",
+        altTitles: Array.isArray(obj.alt_titles) ? obj.alt_titles.filter(x => typeof x === "string" && x.trim()).slice(0, 2) : []
     };
 }
 
 // Thử từng model cho tới khi có kết quả. Trả về { title, artist, model }.
-async function extractByGemini(rawTitle, apiKey, preferredModel) {
+async function extractByGemini(rawTitle, apiKey, preferredModel, channel = "") {
     const models = [...new Set([preferredModel, ...DEFAULT_GEMINI_MODELS].filter(Boolean))];
     const errors = [];
     for (const model of models) {
         try {
             console.log(`🤖 Đang gọi Gemini (${model})...`);
-            const result = await callGeminiModel(model, rawTitle, apiKey);
+            const result = await callGeminiModel(model, rawTitle, apiKey, true, channel);
             return { ...result, model };
         } catch (e) {
             errors.push(e.message);
@@ -381,11 +399,14 @@ chrome.action.onClicked.addListener(async (tab) => {
     }
 
     try {
-        const results = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: getRawTitle });
-        if (!results?.[0]?.result) { console.log("❌ Không lấy được title từ trang web."); return; }
+        const t0 = Date.now();
+        const results = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: getVideoInfo });
+        const info = results?.[0]?.result;
+        if (!info?.title) { console.log("❌ Không lấy được title từ trang web."); return; }
 
-        const rawTitle = results[0].result;
-        console.log("📝 BƯỚC 2: Title lấy được:", rawTitle);
+        const rawTitle = info.title;
+        const channel = info.channel || "";
+        console.log("📝 BƯỚC 2: Title lấy được:", rawTitle, channel ? `(kênh: ${channel})` : "");
 
         // Kéo API Key, model và danh sách ngoại lệ Local từ bộ nhớ Chrome
         const { geminiKey, geminiModel, dynamicExceptions = [] } =
@@ -393,6 +414,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 
         let title = "";
         let artist = "";
+        let altTitles = [];
 
         // ƯU TIÊN 0: QUÉT NGOẠI LỆ TRƯỚC TIÊN
         const exceptionMatch = checkExceptions(rawTitle, dynamicExceptions);
@@ -405,11 +427,12 @@ chrome.action.onClicked.addListener(async (tab) => {
         // ƯU TIÊN 1: DÙNG AI (Chỉ chạy nếu không trúng ngoại lệ)
         if (!title && geminiKey) {
             try {
-                const ai = await extractByGemini(rawTitle, geminiKey, geminiModel);
+                const ai = await extractByGemini(rawTitle, geminiKey, geminiModel, channel);
                 console.log("✅ BƯỚC 4: Kết quả Gemini trả về:", ai);
                 if (ai.title) {
                     title = cleanSongField(ai.title) || ai.title;
                     artist = cleanSongField(ai.artist);
+                    altTitles = (ai.altTitles || []).map(cleanSongField).filter(Boolean);
                 }
                 await clearAiError();
             } catch (e) {
@@ -432,15 +455,37 @@ chrome.action.onClicked.addListener(async (tab) => {
             return;
         }
 
-        const queries = buildSearchQueries(title, artist);
-        // content.js đọc trạng thái này: thử lần lượt từng cách tìm trên mỗi trang,
-        // hết cách mới chuyển sang trang kế tiếp
-        await chrome.storage.local.set({
-            pendingSearch: { title, artist, queries, queryIndex: 0, siteIndex: 0, tried: [], stage: "search", ts: Date.now() }
-        });
+        const queries = buildSearchQueries(title, artist, altTitles);
+        const base = { title, artist, queries, queryIndex: 0, ts: Date.now() };
 
-        const url = CHORD_SITES[0].searchUrl(queries[0]);
-        console.log("🚀 BƯỚC 6: Chuẩn bị mở link:", url);
+        // BƯỚC 5: Tìm ngầm cùng lúc trên cả 3 trang, mở thẳng trang bài hát
+        let found = { siteIndex: -1, report: [] };
+        try {
+            found = await fastSearch(title, artist, queries);
+        } catch (e) {
+            console.warn("⚠️ Tìm nhanh lỗi:", e);
+        }
+        console.log(`⏱️ Tìm xong sau ${Date.now() - t0} ms:`, found);
+
+        let url;
+        if (found.siteIndex >= 0) {
+            // content.js thấy stage "scroll" sẽ cuộn xuống phần hợp âm
+            await chrome.storage.local.set({ pendingSearch: { ...base, siteIndex: found.siteIndex, tried: [], stage: "scroll" } });
+            url = found.href;
+        } else {
+            // Trang tải được mà không có bài → bỏ qua; trang tải lỗi → dò lại bằng cách mở tab như cũ
+            const tried = found.report.filter(r => !r.failed).map(r => r.siteIndex);
+            const firstFailed = CHORD_SITES.findIndex((_, i) => !tried.includes(i));
+            if (firstFailed >= 0) {
+                await chrome.storage.local.set({ pendingSearch: { ...base, siteIndex: firstFailed, tried, stage: "search" } });
+                url = CHORD_SITES[firstFailed].searchUrl(queries[0]);
+            } else {
+                // Không trang nào có: mở kết quả tìm tên bài trên Hợp Âm Chuẩn để bạn tự chọn
+                await chrome.storage.local.set({ pendingSearch: { ...base, siteIndex: 0, tried, stage: "done" } });
+                url = CHORD_SITES[0].searchUrl(title);
+            }
+        }
+        console.log("🚀 BƯỚC 6: Mở link:", url);
         await openOnScreen1(url);
 
     } catch (err) {

@@ -2,6 +2,9 @@
 // DANH SÁCH TRANG HỢP ÂM (dùng chung cho background.js và content.js)
 // Thứ tự = thứ tự thử. Trang đầu không có bài khớp thì chuyển sang trang sau.
 // ========================================================
+// Đổi "sign-of-the-times" → "sign of the times"
+const slugToWords = s => { let t = s || ""; try { t = decodeURIComponent(t); } catch (_) { /* giữ nguyên */ } return t.replace(/[-_+]+/g, " ").trim(); };
+
 const CHORD_SITES = [
     {
         id: "hopamchuan",
@@ -13,6 +16,9 @@ const CHORD_SITES = [
         // Ưu tiên link có class song-title, nếu không có thì lấy mọi link dạng /song/123
         resultSelector: "a.song-title",
         songLinkPattern: /\/song\/\d+/,
+        // /song/10220/sign-of-the-times/<người đăng> → cùng 1 bài
+        canonicalKey: u => (u.pathname.match(/\/song\/(\d+)/) || [])[1] || u.href,
+        parseSongUrl: u => ({ title: slugToWords((u.pathname.match(/\/song\/\d+\/([^/]+)/) || [])[1]), artist: "" }),
         lyricSelectors: [".song-lyric", "#song-lyric-content"],
         scrollFallback: 290
     },
@@ -25,6 +31,8 @@ const CHORD_SITES = [
         isSongPage: loc => /\/chord\/song\//.test(loc.pathname),
         resultSelector: null,
         songLinkPattern: /\/chord\/song\/[^/]+\/[A-Za-z0-9]+\.html/,
+        canonicalKey: u => (u.pathname.match(/\/([A-Za-z0-9]+)\.html$/) || [])[1] || u.href,
+        parseSongUrl: u => ({ title: slugToWords((u.pathname.match(/\/chord\/song\/([^/]+)\//) || [])[1]), artist: "" }),
         lyricSelectors: ["#lyric", ".lyric", "#song-lyric", ".song-lyric", ".chord-lyric", "#chord-lyric"],
         scrollFallback: 300
     },
@@ -38,6 +46,11 @@ const CHORD_SITES = [
         resultSelector: null,
         // Chỉ lấy bản "chords", bỏ qua tab/bass/ukulele...
         songLinkPattern: /\/tab\/[^/]+\/[^/?#]*-chords-\d+/,
+        canonicalKey: u => u.pathname,
+        parseSongUrl: u => {
+            const m = u.pathname.match(/\/tab\/([^/]+)\/(.+?)-chords-\d+/) || [];
+            return { title: slugToWords(m[2]), artist: slugToWords(m[1]) };
+        },
         lyricSelectors: ["pre", "code"],
         scrollFallback: 250
     }
@@ -90,11 +103,19 @@ const MIN_MATCH_SCORE = 40;
 
 // Các cách tìm, thử lần lượt trên mỗi trang:
 // "bài + ca sĩ" → "chỉ tên bài" → "chỉ tên ca sĩ" (trang liệt kê bài của ca sĩ, rồi chọn bài khớp)
-function buildSearchQueries(title, artist) {
+// altTitles: tên khác do AI gợi ý (tên tiếng Anh/tiếng Việt...)
+function buildSearchQueries(title, artist, altTitles = []) {
     const t = (title || "").trim();
     const a = (artist || "").trim();
-    const list = a ? [`${t} ${a}`, t, a] : [t];
-    return [...new Set(list.filter(Boolean))];
+    const alts = (altTitles || []).map(x => String(x || "").trim()).filter(Boolean).slice(0, 2);
+    const list = a ? [`${t} ${a}`, t, ...alts, a] : [t, ...alts];
+    const seen = new Set();
+    return list.filter(q => {
+        const k = removeAccents(q);
+        if (!q || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+    }).slice(0, 5);
 }
 
 // Chấm điểm có tính cả trường hợp tách nhầm thứ tự "Ca sĩ - Bài" / "Bài - Ca sĩ"
